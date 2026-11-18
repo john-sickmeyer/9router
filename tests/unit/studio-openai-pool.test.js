@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-const fx = vi.hoisted(() => ({ accounts: [], sent: [], events: [], replies: [], aliases: {}, allow: null, usage: [] }));
+const fx = vi.hoisted(() => ({ accounts: [], sent: [], events: [], replies: [], aliases: {}, allow: null, usage: [], depleted: new Set() }));
+vi.mock("@/lib/studio/openaiAdminBalance.js", () => ({ readOpenaiCreditStates: async connections => new Map(connections
+  .filter(c => fx.depleted.has(c.id)).map(c => [c.id, { known: true, depleted: true, remainingUsd: -1 }])) }));
 vi.mock("@/lib/localDb", () => ({
   getSettings: async () => ({ requireApiKey: false }),
   getOpenaiCreditBalance: async () => null,
@@ -53,7 +55,7 @@ async function send(body = {}, model = "gpt-6.1-sol@standard") {
 beforeEach(() => {
   vi.stubEnv("STUDIO_OPENAI_POOL_ENABLED", "1");
   fx.accounts = [account("api"), account("oauth", "codex")];
-  fx.sent = []; fx.events = []; fx.replies = []; fx.aliases = {}; fx.allow = null; fx.usage = [];
+  fx.sent = []; fx.events = []; fx.replies = []; fx.aliases = {}; fx.allow = null; fx.usage = []; fx.depleted = new Set();
   vi.stubGlobal("fetch", vi.fn(async (url, options) => {
     const body = JSON.parse(options.body);
     fx.sent.push({ url: String(url), body, account: options.headers.Authorization?.replace("Bearer ", "") });
@@ -211,6 +213,70 @@ describe("OpenAI-first real request pipeline", () => {
     await response.text().catch(() => {});
     expect(fx.sent).toHaveLength(1);
     expect(fx.accounts[0].studioBillingState).toBeUndefined();
+  });
+});
+
+describe("credits, then Codex, then paid usage", () => {
+  const paid = id => Object.assign(fx.accounts.find(c => c.id === id), { studioOpenaiOverage: { enabled: true } });
+  it("uses an account with credits before an earlier depleted one", async () => {
+    fx.accounts = [account("spent"), account("funded"), account("oauth", "codex")];
+    fx.depleted.add("spent"); paid("spent");
+    const response = await send({}, "gpt-6.2-sol@ultrafast"); await response.text();
+    expect(fx.sent.map(s => s.account)).toEqual(["funded"]);
+    expect(response.headers.get("x-9router-route-stage")).toBe("api-credits");
+  });
+  it("uses Codex once credits are depleted, before any paid-usage account", async () => {
+    fx.accounts = [account("spent"), account("oauth", "codex")];
+    fx.depleted.add("spent"); paid("spent");
+    const response = await send({}, "gpt-6.2-sol@ultrafast"); await response.text();
+    expect(fx.sent.map(s => s.account)).toEqual(["oauth"]);
+    expect(response.headers.get("x-9router-route-stage")).toBe("codex");
+    expect(response.headers.get("x-9router-fallback-reason")).toBe("api-credits-depleted");
+    expect(fx.sent[0].body).toMatchObject({ service_tier: "ultrafast", reasoning: { effort: "max" } });
+  });
+  it("continues through a paid-usage account when Codex cannot serve, keeping speed and effort", async () => {
+    fx.accounts = [account("spent"), account("unmarked"), account("oauth", "codex")];
+    fx.depleted.add("spent"); fx.depleted.add("unmarked"); paid("spent");
+    fx.replies.push(failure("usage_limit_reached", 429, "usage_limit_reached", { "retry-after": "3600" }));
+    const response = await send({}, "gpt-6.2-astra@ultrafast"); await response.text();
+    expect(response.status).toBe(200);
+    expect(fx.sent.map(s => s.account)).toEqual(["oauth", "spent"]);
+    expect(response.headers.get("x-9router-route-stage")).toBe("api-paid-usage");
+    expect(response.headers.get("x-9router-serving-provider")).toBe("openai");
+    for (const { body } of fx.sent) expect(body).toMatchObject({ model: "gpt-6.2-astra", service_tier: "ultrafast", reasoning: { effort: "max" } });
+    const ids = new Set(fx.events.filter(e => e.state === "started").map(e => e.requestId));
+    expect(ids.size).toBe(1);
+    expect(fx.events.find(e => e.connectionId === "spent" && e.state === "started")?.routeStage).toBe("api-paid-usage");
+  });
+  it("keeps credit order ahead of speed order on an explicit API route", async () => {
+    fx.accounts = [account("spent"), account("funded")];
+    fx.depleted.add("spent"); paid("spent");
+    const health = await import("@/lib/studio/ultrafastHealth.js");
+    vi.spyOn(health, "monitorsUltrafast").mockReturnValue(true);
+    vi.spyOn(health, "rankUltrafastAccounts").mockResolvedValue(new Map([["spent", 0], ["funded", 1]]));
+    const response = await send({}, "openai/gpt-6.2-sol@ultrafast"); await response.text();
+    expect(fx.sent.map(s => s.account)).toEqual(["funded"]);
+    vi.restoreAllMocks();
+  });
+  it("never routes a depleted account that is not marked for paid usage", async () => {
+    fx.accounts = [account("spent"), account("oauth", "codex")];
+    fx.depleted.add("spent");
+    fx.replies.push(failure("usage_limit_reached", 429, "usage_limit_reached", { "retry-after": "3600" }));
+    const response = await send({}, "gpt-6.2-sol@ultrafast");
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain("codex");
+    expect(fx.sent.map(s => s.account)).toEqual(["oauth"]);
+  });
+  it("a paid-usage account OpenAI refuses for billing is blocked, and the request reports it", async () => {
+    fx.accounts = [account("spent"), account("oauth", "codex")];
+    fx.depleted.add("spent"); paid("spent");
+    fx.accounts[1].isActive = false;
+    fx.replies.push(failure("insufficient_quota"));
+    const response = await send({}, "gpt-6.2-sol@ultrafast");
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain("paid usage");
+    expect(fx.sent.map(s => s.account)).toEqual(["spent"]);
+    expect(fx.accounts[0].studioBillingState).toMatchObject({ status: "blocked" });
   });
 });
 

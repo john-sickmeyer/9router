@@ -56,11 +56,29 @@ Claude discovery uses canonical model IDs so the runtime's reported ID matches t
 
 ## Account switching and verification
 
-### OpenAI API credits first
+### OpenAI API credits first, then Codex, then paid usage
 
-Studio activation enables `STUDIO_OPENAI_POOL_ENABLED=1`. The six existing bare
-Happier aliases for GPT-6.1 Sol and GPT-6 Astra now try active OpenAI API keys
-before Codex OAuth accounts, keeping the exact model, speed and effort. Explicit
+Studio activation enables `STUDIO_OPENAI_POOL_ENABLED=1`. The bare Happier
+aliases for the four Sol/Astra families route in this order, keeping the exact
+model, speed and effort at every step:
+
+1. **API credits:** active OpenAI API keys whose recorded grants are not used up.
+2. **Codex OAuth** subscriptions. For Ultrafast, accounts not measured slow come first.
+3. **API paid usage:** API keys whose grants are used up and that the operator
+   marked **Continue on paid usage after credits are used** in Studio controls →
+   OpenAI API grant balances.
+4. For Ultrafast only, Codex accounts measured slow, as the last resort.
+
+An account is out of credits when its recorded grants (expired grants counted as
+spent first) minus the larger of OpenAI's last Costs API total and 9Router's own
+recorded cost reaches zero. 9Router's cost is live; OpenAI's lags. Accounts with
+no admin key or no grants have no estimate and stay in step 1 until OpenAI
+refuses them, as before. A depleted account that is not marked is never routed.
+Marking an account also reopens one billing-blocked retry. Paid usage works only
+if that OpenAI organization accepts paid requests; the switch does not change
+OpenAI billing, Auto Recharge or spending limits. Responses carry
+`x-9router-route-stage` (`api-credits`, `codex`, `api-paid-usage`,
+`codex-slow-ultrafast`), and Studio controls audit rows carry `routeStage`. Explicit
 `cx/...`, `codex/...` and `openai/...` routes remain provider-specific diagnostics.
 Access granted to a pooled alias permits its members through that pool, like a
 Combo; it does not grant direct access to those members. Proxy Pools configure
@@ -288,11 +306,13 @@ Sources: [Codex speed](https://learn.chatgpt.com/docs/agent-configuration/speed)
 
 ## Ultrafast delivery on the Studio
 
-The Quota tracker displays each Codex connection's live Ultrafast generation rate, model, active requests, latest GPT-6.2 Sol Light ping, and routing status. It refreshes locally every five seconds. Live TPS uses the streamed answer text after the first content-bearing read. Short, buffered, tool-interleaved, and backpressured responses carry a measurement reason. The account-specific speed log is `studio-ultrafast.jsonl` in the 9Router data directory, with the latest three rotated files. Entries include UTC time, IDs, model, requested controls, and measurements.
+The Quota tracker displays each Codex connection's live Ultrafast generation rate, model, active requests, latest GPT-6.2 Sol Light ping, and routing order (On, Last resort, or Manually off). It refreshes locally every five seconds. Live TPS uses the streamed answer text after the first content-bearing read. Short, buffered, tool-interleaved, and backpressured responses carry a measurement reason. The account-specific speed log is `studio-ultrafast.jsonl` in the 9Router data directory, with the latest three rotated files. Entries include UTC time, IDs, model, requested controls, and measurements.
 
-Qualification uses the same fresh GPT-6.2 Sol, Light (`low`), Ultrafast request on every eligible connection. The 384-number answer must match exactly. Two independent tests at or above 150 reference tokens/s qualify or restore a connection. Two at or below 85 turn its provider switch off. Intermediate speeds, upstream limits, and transport errors cannot establish a passing or failing speed. Mid-stream TPS is visible on the active request and in the log. A completed slow measurable response puts future Ultrafast routing on hold until the controlled check.
+Qualification uses the same fresh GPT-6.2 Sol, Light (`low`), Ultrafast request on every eligible connection. The 384-number answer must match exactly. Two independent tests at or above 150 reference tokens/s qualify a connection. Two at or below 85 mark it slow. Intermediate speeds, upstream limits, and transport errors cannot establish a passing or failing speed. Mid-stream TPS is visible on the active request and in the log. A completed slow measurable response returns the connection to checking until the controlled check.
 
-A passing test is fresh for 30 minutes. The scheduler starts rechecking at 28 minutes and gives live requests priority. It waits for a quiet connection, yields a running diagnostic if traffic arrives, and probes one account at a time. A suspended connection retries after 5 minutes, backing off to 30 minutes. When all eligible connections lack fresh passing checks, Ultrafast returns HTTP 503 with `Retry-After`. “Keep off manually” in Quota prevents automatic reactivation.
+**Speed only orders accounts.** Since 2026-11-18 no connection is switched off for speed, and Ultrafast is never refused for speed. Qualified connections go first, then untested or checking ones, and connections measured slow go last (after API paid usage when routed through the shared aliases). If speed data cannot be read, normal account order is used. Connections the earlier policy switched off (marked `studioUltrafastAutoOff`) are reopened once per worker start when their identity still matches; manually disabled connections stay off. Observe mode ignores speed entirely.
+
+A passing test is fresh for 30 minutes. The scheduler starts rechecking at 28 minutes and gives live requests priority. It waits for a quiet connection, yields a running diagnostic if traffic arrives, and probes one account at a time. A slow connection is rechecked after 5 minutes, backing off to 30 minutes. Probes never run on API accounts whose credits are used up.
 
 Codex keeps the last 1% of its reported subscription windows available for speed diagnostics. A remainder at or below 1% in any applicable window blocks every ordinary Codex speed tier, including pinned continuation requests. 9Router routes to another eligible connection or returns a retryable 503. It records quota headers from live inference and refreshes account-specific usage in the background. Near the cutoff it requires a recent reading and separates admissions. Only fresh complete quota evidence above 1% in every applicable window releases a hold. Some plans report a single seven-day window. Existing streams can finish. At zero, controlled pings require available funded usage credits and remain subject to provider cooldowns. Manually disabled connections stay off. The Quota tracker shows the applicable remainders and distinguishes a quota hold from a speed suspension.
 

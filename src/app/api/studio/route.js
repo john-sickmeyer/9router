@@ -41,7 +41,8 @@ export async function GET() {
       // Cached admin-key balances for every OpenAI connection, including paused ones. No network here.
       balances: await getOpenaiAdminBalances(allConnections),
       allAccounts: allConnections.filter(c => c.provider === "openai").map(c => ({ id: c.id, name: c.name, isActive: c.isActive !== false,
-        billing: c.studioBillingState || null })),
+        billing: c.studioBillingState || null, paidUsage: c.studioOpenaiOverage?.enabled === true })),
+      order: ["api-credits", "codex", "api-paid-usage", "codex-slow-ultrafast"],
       enabled: isOpenaiPoolEnabled(), priority: ["openai", "codex"],
       metadataReviewedAt: OPENAI_METADATA_REVIEWED_AT,
       metadataStale: Date.now() - Date.parse(OPENAI_METADATA_REVIEWED_AT) > OPENAI_METADATA_TTL_MS,

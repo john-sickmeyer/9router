@@ -3,7 +3,7 @@ import { resolveControls } from "open-sse/services/studioControls.js";
 import { pooledConversationError, normalizePublicResponses } from "open-sse/services/openaiPlatform.js";
 import { OPENAI_POOL_MODELS } from "open-sse/config/openaiPlatform.js";
 
-// Only uncommitted HTTP failures reach the next route. An accepted stream is
+// Only uncommitted HTTP failures reach the next stage. An accepted stream is
 // returned immediately; later failures never replay model output or tool calls.
 export async function routeOpenaiPool({ body, model, requested, providerThinking, run }) {
   const continuityError = pooledConversationError(body);
@@ -22,18 +22,33 @@ export async function routeOpenaiPool({ body, model, requested, providerThinking
   let last;
   const requestId = crypto.randomUUID();
   let fallbackReason = apiCompatible ? null : "conversation-requires-codex";
-  for (const provider of apiCompatible ? ["openai", "codex"] : ["codex"]) {
-    const outcome = { requestId, fallbackReason };
-    last = await run(provider, requestBody, outcome, controls.model);
-    if (last.ok) {
-      last.headers.set("x-9router-route-policy", "openai-api-first");
-      last.headers.set("x-9router-serving-provider", provider);
-      if (provider === "codex") last.headers.set("x-9router-fallback-reason", fallbackReason || "api-unavailable");
-      return last;
+  // Grant credits first, then Codex subscriptions, then API accounts the operator
+  // marked for paid usage. For Ultrafast, Codex accounts measured slow come last
+  // instead of the request being refused.
+  const ultrafast = tier === "ultrafast";
+  const codex = ultrafast ? { provider: "codex", name: "codex", speedStage: "ready" } : { provider: "codex", name: "codex" };
+  const stages = [
+    ...(apiCompatible ? [{ provider: "openai", name: "api-credits", creditStage: "funded" }] : []),
+    codex,
+    ...(apiCompatible ? [{ provider: "openai", name: "api-paid-usage", creditStage: "overage" }] : []),
+    ...(ultrafast ? [{ provider: "codex", name: "codex-slow-ultrafast", speedStage: "slow" }] : []),
+  ];
+  for (const [index, stage] of stages.entries()) {
+    const outcome = { requestId, fallbackReason, stage };
+    const response = await run(stage.provider, requestBody, outcome, controls.model);
+    if (response.ok) {
+      response.headers.set("x-9router-route-policy", "openai-api-first");
+      response.headers.set("x-9router-serving-provider", stage.provider);
+      response.headers.set("x-9router-route-stage", stage.name);
+      if (index > 0 || fallbackReason) response.headers.set("x-9router-fallback-reason", fallbackReason || "api-unavailable");
+      await last?.body?.cancel();
+      return response;
     }
-    if (provider !== "openai" || !outcome.canFallback) return last;
-    fallbackReason = outcome.reason || "api-unavailable";
-    await last.body?.cancel();
+    // A stage with no candidate keeps the more informative earlier failure.
+    if (outcome.empty && last) await response.body?.cancel();
+    else { await last?.body?.cancel(); last = response; }
+    if (!outcome.canFallback) return last;
+    fallbackReason = outcome.reason || fallbackReason || "api-unavailable";
   }
   return last || errorResponse(503, "No compatible OpenAI route available");
 }

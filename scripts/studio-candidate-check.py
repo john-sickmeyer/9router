@@ -56,6 +56,8 @@ def validate(build, revision, log_path):
                 checks['ultrafast_enforcement_default'] = code == 200 and initial_speed.get('mode') == 'enforce' and initial_speed.get('rows') == [] and initial_speed.get('ping') == {'model':'gpt-6.2-sol','effort':'low','tier':'ultrafast'}
                 checks['ultrafast_mode_switch'] = all(json.loads(call('/api/studio/ultrafast',admin=True,payload={'action':'mode','mode':m})[1])['mode'] == m for m in ('observe','enforce'))
                 checks['protected_billing_recovery'] = call('/api/studio/openai-pool', payload={'action': 'retry-billing', 'connectionId': 'fixture'})[0] == 401
+                checks['protected_paid_usage'] = call('/api/studio/openai-pool', payload={'action': 'set-paid-usage', 'connectionId': 'fixture', 'enabled': True})[0] == 401
+                checks['paid_usage_requires_connection'] = call('/api/studio/openai-pool', admin=True, payload={'action': 'set-paid-usage', 'connectionId': 'fixture', 'enabled': True})[0] == 404
                 checks['protected_credit_balance'] = call('/api/studio/openai-pool')[0] == 401 and call('/api/studio/openai-pool', payload={'action': 'set-credit-balance', 'balanceUsd': 1, 'connectionIds': ['fixture']})[0] == 401
                 code, content = call('/api/studio/openai-pool', admin=True)
                 checks['credit_balance_unconfigured'] = code == 200 and json.loads(content).get('credit') is None
@@ -89,7 +91,8 @@ def validate(build, revision, log_path):
                 checks['speed_suspension_preserves_codex_catalog'] = any(c['id']=='cx/gpt-6.2-sol' for c in json.loads(content)['choices'])
                 code, content = call('/v1/responses',payload={'model':'cx/gpt-6.2-sol@ultrafast','input':'fixture'},
                     headers={'Authorization':'Bearer '+key})
-                checks['suspended_pool_returns_capacity'] = code == 503 and b'speed-qualified' in content
+                # Speed never refuses a request; with no active Codex account the ordinary credential error remains.
+                checks['speed_never_refuses_ultrafast'] = code != 503 and b'speed-qualified' not in content
                 with sqlite3.connect(data/'db'/'data.sqlite', timeout=10) as db:
                     account = 'reserve-fixture'
                     db.execute("""INSERT INTO providerConnections(id,provider,authType,name,isActive,data,createdAt,updatedAt)

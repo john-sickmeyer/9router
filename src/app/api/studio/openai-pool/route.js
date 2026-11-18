@@ -1,6 +1,6 @@
 import { reopenOpenaiBilling } from "@/lib/studio/openaiBilling.js";
 import { getOpenaiCreditBalance, setOpenaiCreditBalance, getProviderConnections } from "@/lib/localDb";
-import { setOpenaiAdminKey, removeOpenaiAdminKey, setOpenaiGrants, refreshOpenaiAdminBalances, getOpenaiAdminBalances } from "@/lib/studio/openaiAdminBalance.js";
+import { setOpenaiAdminKey, removeOpenaiAdminKey, setOpenaiGrants, refreshOpenaiAdminBalances, getOpenaiAdminBalances, setOpenaiPaidUsage } from "@/lib/studio/openaiAdminBalance.js";
 
 const fail = error => Response.json({ error: error.message }, { status: error.status || 400 });
 
@@ -22,6 +22,15 @@ export async function POST(request) {
   const body = await request.json().catch(() => null);
   if (["set-admin-key", "remove-admin-key", "set-grants", "refresh-balances"].includes(body?.action)) {
     try { return await adminAction(body); } catch (error) { return fail(error); }
+  }
+  if (body?.action === "set-paid-usage") {
+    if (typeof body.connectionId !== "string") return Response.json({ error: "Expected an OpenAI connection ID" }, { status: 400 });
+    try {
+      await setOpenaiPaidUsage(body.connectionId, body.enabled);
+      return Response.json({ message: body.enabled
+        ? "This account will continue on paid usage after credits on every account are used."
+        : "This account will stop when its recorded credits are used." });
+    } catch (error) { return fail(error); }
   }
   if (body?.action === "set-credit-balance") {
     try {

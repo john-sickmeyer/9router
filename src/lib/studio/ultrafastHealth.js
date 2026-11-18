@@ -25,19 +25,14 @@ function put(db, key, row) {
 function readMode(db) {
   return db.get("SELECT value FROM _meta WHERE key=?", [MODE])?.value === "observe" ? "observe" : "enforce";
 }
-export async function hasSpeedSuspensions(provider) {
-  const db = await getAdapter();
-  return readMode(db) === "enforce" && Boolean(db.get(
-    "SELECT id FROM providerConnections WHERE provider=? AND isActive=0 AND json_extract(data,'$.studioUltrafastAutoOff') IS NOT NULL LIMIT 1", [provider]));
-}
-
 // Run after control, quota, billing, user-disabled and model restrictions.
-// Pending evidence blocks accelerated traffic. Two controlled slow pings turn
-// off the provider connection, with an ownership marker for automatic recovery.
-export async function filterUltrafastAccounts(provider, model, candidates, now = Date.now()) {
-  if (!candidates.length) return candidates;
+// Speed evidence only orders accounts: 0 = recently qualified (or observe
+// mode), 1 = untested or checking, 2 = measured slow or without an identity.
+// No account is switched off or refused because of its Ultrafast speed.
+export async function rankUltrafastAccounts(provider, candidates, now = Date.now()) {
+  const ranks = new Map();
+  if (!candidates.length) return ranks;
   const db = await getAdapter();
-  const admitted = [];
   db.transaction(() => {
     const observe = readMode(db) === "observe";
     for (const connection of candidates) {
@@ -51,11 +46,11 @@ export async function filterUltrafastAccounts(provider, model, candidates, now =
         row.lastDemand = now;
         put(db, key, row);
       }
-      if (observe || (owner && speedQualified(row, now))) admitted.push(connection);
+      ranks.set(connection.id, observe || (owner && speedQualified(row, now)) ? 0 : !owner || row.status === "suspended" ? 2 : 1);
     }
   });
   startUltrafastMonitor();
-  return admitted;
+  return ranks;
 }
 export async function recordLiveDelivery(connection, model, delivery) {
   if (!delivery || delivery.partial || !connection) return;
@@ -113,9 +108,30 @@ export async function requestCodexSpeedTest(connectionId) {
   return null;
 }
 
+// The earlier policy switched slow connections off and marked them. Reopen
+// each marked connection whose identity still matches; others stay as they are.
+function restoreLegacySpeedSwitches(db) {
+  const reopened = [];
+  db.transaction(() => {
+    for (const { id, owner } of db.all("SELECT id, json_extract(data,'$.studioUltrafastAutoOff') AS owner FROM providerConnections WHERE provider IN ('openai','codex') AND isActive=0 AND json_extract(data,'$.studioUltrafastAutoOff') IS NOT NULL")) {
+      if (setUltrafastRoutingInTransaction(db, id, owner, true)) reopened.push(id);
+    }
+    for (const stored of db.all("SELECT key,value FROM kv WHERE scope=?", [SCOPE])) {
+      const row = JSON.parse(stored.value);
+      if (row.autoOff) put(db, stored.key, { ...row, autoOff: false });
+    }
+  });
+  return reopened;
+}
+
 async function tick() {
   const db = await getAdapter();
   const now = Date.now();
+  if (!runtime.legacyRestored) {
+    runtime.legacyRestored = true;
+    for (const connectionId of restoreLegacySpeedSwitches(db)) await recordControl({ requestId:randomUUID(), connectionId,
+      model:ULTRAFAST_PING.model, state:"ultrafast-routing-on", source:"policy", reason:"speed-never-disables" });
+  }
   refreshQuotaInventory(now);
   enrollNewConnections(now);
   const rows = db.all("SELECT key,value FROM kv WHERE scope=?", [SCOPE]).map(r => ({ key:r.key, ...JSON.parse(r.value) }));
@@ -153,7 +169,7 @@ async function tick() {
       sample = { classification: "insufficient", reason: "probe-error", retryMs: SPEED_TIMING.retry };
     }
     sample = { ...sample, id: lease.id };
-    let status, previous, routingSwitch;
+    let status, previous;
     db.transaction(() => {
       const row = get(db, selected.key);
       if (!row || row.lease?.id !== lease.id) return;
@@ -166,23 +182,14 @@ async function tick() {
       }
       previous = row.status;
       const next = applyProbeSpeed({ ...row, manualQueued: false }, sample, Date.now()); status = next.status;
-      if (readMode(db) === "enforce") routingSwitch = applyRoutingSwitch(db, next);
       put(db,selected.key,next);
     });
     if (status) await recordControl({ requestId:lease.id, state: previous !== status ? "ultrafast-" + status : "ultrafast-probe",
       source:"probe", connectionId:selected.connectionId, provider:selected.provider, model:ULTRAFAST_PING.model,
-      requestedEffort:ULTRAFAST_PING.effort, requestedTier:ULTRAFAST_PING.tier, delivery:sample,
-      ...(routingSwitch ? { routingSwitch } : {}) });
+      requestedEffort:ULTRAFAST_PING.effort, requestedTier:ULTRAFAST_PING.tier, delivery:sample });
     else if (idle.signal.aborted) await recordControl({ requestId:lease.id, state:"ultrafast-probe-deferred", source:"probe",
       connectionId:selected.connectionId, provider:selected.provider, model:ULTRAFAST_PING.model, reason:"live-traffic-arrived" });
   } finally { releaseIdleSpeedProbe(selected.connectionId, idle); }
-}
-function applyRoutingSwitch(db, row) {
-  if (row.status === "suspended") {
-    if (setUltrafastRoutingInTransaction(db,row.connectionId,row.owner,false)) { row.autoOff = true; return "off"; }
-  } else if (row.autoOff && speedQualified(row,Date.now())) {
-    if (setUltrafastRoutingInTransaction(db,row.connectionId,row.owner,true)) { row.autoOff = false; return "on"; }
-  }
 }
 export async function ultrafastStatus() {
   if (!speedMonitorEnabled()) return { enabled:false };
@@ -204,17 +211,5 @@ export async function ultrafastStatus() {
 export async function setUltrafastMode(mode) {
   if (!["observe","enforce"].includes(mode)) throw new Error("Unknown Ultrafast mode");
   const db = await getAdapter();
-  const switches = [];
-  db.transaction(() => {
-    db.run("INSERT INTO _meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [MODE,mode]);
-    if (mode !== "enforce") return;
-    for (const stored of db.all("SELECT key,value FROM kv WHERE scope=?", [SCOPE])) {
-      const row = JSON.parse(stored.value);
-      const routingSwitch = applyRoutingSwitch(db,row);
-      if (routingSwitch) switches.push({ provider:row.provider, connectionId:row.connectionId, routingSwitch });
-      put(db,stored.key,row);
-    }
-  });
-  for (const event of switches) await recordControl({ ...event, requestId:randomUUID(), model:ULTRAFAST_PING.model,
-    state:"ultrafast-routing-"+event.routingSwitch, source:"policy" });
+  db.run("INSERT INTO _meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [MODE,mode]);
 }

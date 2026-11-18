@@ -3,6 +3,7 @@ import { getAdapter } from "@/lib/db/driver.js";
 import { getProviderConnectionById, updateProviderConnection } from "@/lib/localDb";
 import { OPENAI_ADMIN_URL, OPENAI_BALANCE_TTL_MS } from "open-sse/config/openaiPlatform.js";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
+import { reopenOpenaiBilling } from "./openaiBilling.js";
 
 // Each OpenAI API connection is its own organization, so each carries its own
 // read-only admin key plus the grants the operator reports. OpenAI's admin API
@@ -17,6 +18,7 @@ const MAX_PAGES = 12;
 const MAX_PROJECTS = 20;
 const REV = "studioOpenaiAdminRev";
 const inFlight = globalThis[Symbol.for("9router.studio.openaiAdminBalance")] ||= new Map();
+const routingRefresh = globalThis[Symbol.for("9router.studio.openaiRoutingRefresh")] ||= { at: 0 };
 const httpError = (message, status) => Object.assign(new Error(message), { status });
 
 function validDay(value) {
@@ -131,6 +133,7 @@ function balanceView(connection, admin, local, now = Date.now()) {
     // shown separately because OpenAI decides how expiry applies to past spend.
     remainingUsd, overdrawn: remainingUsd !== null && remainingUsd < 0,
     stale: !last?.readAt || now - Date.parse(last.readAt) > OPENAI_BALANCE_TTL_MS,
+    routing: creditState(admin, local, now),
     // false: OpenAI's key list for this organization did not include the connection's inference key.
     organizationMatch: admin.organizationMatch ?? null,
     inferenceKeyChanged: Boolean(admin.inferenceKeyTail) && admin.inferenceKeyTail !== keyTail(connection.apiKey),
@@ -232,4 +235,50 @@ export async function setOpenaiGrants(connectionId, grants) {
   // A different window invalidates the cached cost read.
   await commitAdmin(connection, { ...connection.studioOpenaiAdmin, grants: normalized, lastRead: null, lastError: null });
   return refreshOpenaiAdminBalance(connectionId);
+}
+
+// Routing uses the same grants, with spend taken as the larger of OpenAI's last
+// Costs read and 9Router's live recorded cost (OpenAI lags by minutes or hours).
+// Expired grants are assumed to have been spent first. Accounts without an
+// admin key and grants have no estimate and are treated as funded until OpenAI
+// refuses them, as before.
+export function creditState(admin, local, now = Date.now()) {
+  const grants = admin?.key ? admin.grants || [] : [];
+  if (!grants.length) return { known: false, depleted: false, remainingUsd: null };
+  const today = new Date(now).toISOString().slice(0, 10);
+  const expiredUsd = grants.filter(g => g.expiresOn && g.expiresOn < today).reduce((sum, g) => sum + g.amountUsd, 0);
+  const activeUsd = grants.reduce((sum, g) => sum + g.amountUsd, 0) - expiredUsd;
+  const spentUsd = Math.max(admin.lastRead?.billedUsd || 0, local?.costUsd || 0);
+  const remainingUsd = Math.round((activeUsd - Math.max(0, spentUsd - expiredUsd)) * 100) / 100;
+  return { known: true, depleted: remainingUsd <= 0, remainingUsd, spentUsd: Math.round(spentUsd * 100) / 100 };
+}
+
+export async function readOpenaiCreditStates(connections) {
+  const states = new Map();
+  const tracked = connections.filter(c => c.provider === "openai" && c.studioOpenaiAdmin?.key && c.studioOpenaiAdmin.grants?.length);
+  if (!tracked.length) return states;
+  const db = await getAdapter();
+  for (const connection of tracked) {
+    const admin = connection.studioOpenaiAdmin;
+    states.set(connection.id, creditState(admin, localCost(db, connection.id, windowStart(connection, admin))));
+  }
+  // Costs API reads are free; keep the billed side current without blocking
+  // routing, and at most once a minute so a failing read is not retried per request.
+  const now = Date.now();
+  if (now - routingRefresh.at >= 60_000 && tracked.some(c => !c.studioOpenaiAdmin.lastRead?.readAt
+      || now - Date.parse(c.studioOpenaiAdmin.lastRead.readAt) > OPENAI_BALANCE_TTL_MS)) {
+    routingRefresh.at = now;
+    refreshOpenaiAdminBalances(tracked).catch(() => {});
+  }
+  return states;
+}
+
+// Operator permission to keep routing through an account after its recorded
+// grants are used, on OpenAI paid usage. Enabling it also lets one request
+// retry an account OpenAI previously refused for billing.
+export async function setOpenaiPaidUsage(connectionId, enabled) {
+  if (typeof enabled !== "boolean") throw httpError("Expected enabled true or false", 400);
+  const connection = await openaiConnection(connectionId);
+  await updateProviderConnection(connection.id, { studioOpenaiOverage: { enabled, updatedAt: new Date().toISOString() } });
+  if (enabled) await reopenOpenaiBilling(connection.id);
 }

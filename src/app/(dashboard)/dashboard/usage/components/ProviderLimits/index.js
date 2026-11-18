@@ -1358,8 +1358,7 @@ export default function ProviderLimits() {
                 </div>
               </div>
 
-              {isCodex && <CodexSpeedHealth connection={conn} monitor={speedHealth} busy={rowBusy}
-                onKeepOff={()=>handleToggleConnectionActive(conn.id,false)} />}
+              {isCodex && <CodexSpeedHealth connection={conn} monitor={speedHealth} busy={rowBusy} />}
               <div className="px-2 py-1.5">
                 {isLoading ? (
                   <div className="text-center py-5 text-text-muted">

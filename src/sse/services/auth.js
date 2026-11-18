@@ -7,7 +7,8 @@ import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { codexQuotaLockUpdate, recoverCodexQuotaForSelection, hasOnlyCodexUsageLocks } from "./codexQuota.js";
 import { claudeQuotaLockUpdate, recoverClaudeQuotaForSelection } from "./claudeQuotaRecovery.js";
-import { monitorsUltrafast, filterUltrafastAccounts, hasSpeedSuspensions } from "@/lib/studio/ultrafastHealth.js";
+import { monitorsUltrafast, rankUltrafastAccounts } from "@/lib/studio/ultrafastHealth.js";
+import { readOpenaiCreditStates } from "@/lib/studio/openaiAdminBalance.js";
 import { speedOwner } from "open-sse/services/ultrafastPolicy.js";
 import { reserveEnabled, prepareQuotaReserve, readQuotaDecisions, claimNearQuota } from "@/lib/studio/codexQuotaReserve.js";
 import * as log from "../utils/logger.js";
@@ -99,12 +100,19 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       allConnections = exact?.provider === providerId && (exact.isActive !== false || owned) ? [exact] : [];
     } else allConnections = await getProviderConnections({ provider: providerId, isActive: true });
     const credit = providerId === "openai" ? await getOpenaiCreditBalance() : null;
-    const creditExhausted = c => credit?.exhausted && credit.connectionIds.includes(c.id);
+    // Grant credits first. A depleted account continues only when the operator
+    // marked it for paid usage, and only after every funded account.
+    const creditStates = providerId === "openai" ? await readOpenaiCreditStates(allConnections) : null;
+    const depleted = c => Boolean(creditStates?.get(c.id)?.depleted);
+    const paidUsage = c => c.studioOpenaiOverage?.enabled === true;
+    const creditStageExcluded = c => providerId === "openai" && (options.creditStage === "funded" ? depleted(c)
+      : options.creditStage === "overage" ? !(depleted(c) && paidUsage(c))
+      : options.ultrafastProbeConnectionId ? depleted(c) : depleted(c) && !paidUsage(c));
+    const creditExhausted = c => (credit?.exhausted && credit.connectionIds.includes(c.id)) || creditStageExcluded(c);
     const connections = allConnections.filter(c => connectionSupportsControls(c, options.requestControls));
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {
-      if (!options.ultrafastProbeConnectionId && monitorsUltrafast(options.requestControls) && await hasSpeedSuspensions(providerId)) return { ultrafastUnavailable:true };
       if (allConnections.length && options.requestControls) return { noEligibleControls: true };
       log.warn("AUTH", `No credentials for ${provider}`);
       return null;
@@ -136,6 +144,10 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       return true;
     });
 
+    if (providerId === "openai" && !options.creditStage) {
+      availableConnections = [...availableConnections.filter(c => !depleted(c)), ...availableConnections.filter(depleted)];
+    }
+
     let reserve;
     if (providerId === "codex" && reserveEnabled() && !options.ultrafastEnrollOnly && availableConnections.length) {
       reserve = await readQuotaDecisions(availableConnections);
@@ -149,14 +161,25 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
           lastError:held ? "Codex capacity is held for the 1% ping reserve." : "Awaiting fresh Codex quota readings." };
       }
     }
-    if (!options.ultrafastProbeConnectionId && availableConnections.length && monitorsUltrafast(options.requestControls)) {
+    const speedRanked = !options.ultrafastProbeConnectionId && monitorsUltrafast(options.requestControls);
+    // Without speed evidence every account belongs to the first speed stage.
+    if (options.speedStage === "slow" && !speedRanked) return { stageEmpty: true, stageReason: "codex-capacity-unavailable" };
+    if (speedRanked && availableConnections.length) {
+      // Speed evidence orders accounts; it never removes the last way to serve a request.
+      let ranks = new Map();
       try {
-        availableConnections = await filterUltrafastAccounts(providerId, model, availableConnections);
+        ranks = await rankUltrafastAccounts(providerId, availableConnections);
       } catch {
-        log.warn("AUTH", "Ultrafast qualification data is unavailable");
-        return { ultrafastUnavailable: true };
+        log.warn("AUTH", "Ultrafast qualification data is unavailable; using normal account order");
       }
-      if (!availableConnections.length) return { ultrafastUnavailable: true };
+      const rank = c => ranks.get(c.id) ?? 1;
+      if (options.speedStage === "ready") availableConnections = availableConnections.filter(c => rank(c) <= 1);
+      else if (options.speedStage === "slow") availableConnections = availableConnections.filter(c => rank(c) === 2);
+      // Credit order stays primary: speed never moves a paid-usage account ahead of one with credits.
+      const paidLast = c => Number(providerId === "openai" && depleted(c));
+      availableConnections = availableConnections.map((c, i) => [c, i])
+        .sort((a, b) => paidLast(a[0]) - paidLast(b[0]) || rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([c]) => c);
+      if (!availableConnections.length) return { stageEmpty: true, stageReason: "codex-ultrafast-measured-slow" };
     }
     if (options.ultrafastEnrollOnly) return null;
     log.debug("AUTH", `${provider} | available: ${availableConnections.length}/${connections.length}`);
@@ -170,7 +193,11 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     });
 
     if (availableConnections.length === 0) {
-      if (connections.every(c => billingUnavailable(c) || creditExhausted(c))) return { billingBlocked: true };
+      if (connections.every(c => billingUnavailable(c) || creditExhausted(c))) {
+        const stageReason = options.creditStage === "overage" ? "api-paid-usage-unavailable"
+          : connections.some(c => !billingUnavailable(c) && depleted(c)) ? "api-credits-depleted" : "api-billing-blocked";
+        return { billingBlocked: true, stageReason };
+      }
       // Find earliest persistent lock or lazy Antigravity quota-cache reset for retry timing.
       const lockedConns = connections.filter(c => isLocked(c));
       const expiries = lockedConns.map(c => [getModelLockUntil(c, model), getModelLockUntil(c, lockKey)]
@@ -197,9 +224,6 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
           lastError: unavailableMessage,
           lastErrorCode: providerId === "claude" ? null : earliestConn?.errorCode || null
         };
-      }
-      if (!options.ultrafastProbeConnectionId && monitorsUltrafast(options.requestControls) && await hasSpeedSuspensions(providerId)) {
-        return { ultrafastUnavailable:true };
       }
       log.warn("AUTH", `${provider} | all ${connections.length} accounts unavailable`);
       return null;

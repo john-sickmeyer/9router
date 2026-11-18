@@ -240,6 +240,41 @@ describe("per-connection OpenAI admin keys and grant balances", () => {
     expect(credentials._connection.studioOpenaiAdmin).toBeUndefined();
   });
 
+  it("estimates routing credit from the larger of OpenAI's billed and 9Router's recorded cost, spending expired grants first", () => {
+    const admin = { key: ADMIN, grants: [{ amountUsd: 14, grantedOn: "2026-10-31", expiresOn: "2026-11-01" }, { amountUsd: 500, grantedOn: "2026-11-01", expiresOn: "2026-12-01" }],
+      lastRead: { billedUsd: 24.12 } };
+    const now = Date.parse("2026-11-18T00:00:00Z");
+    expect(balances.creditState(admin, { costUsd: 27.17 }, now)).toMatchObject({ known: true, depleted: false, remainingUsd: 486.83 });
+    expect(balances.creditState(admin, { costUsd: 520 }, now)).toMatchObject({ depleted: true, remainingUsd: -6 });
+    expect(balances.creditState({ key: ADMIN, grants: [] }, { costUsd: 0 }, now)).toEqual({ known: false, depleted: false, remainingUsd: null });
+    expect(balances.creditState(null, null, now).known).toBe(false);
+  });
+
+  it("routes a depleted account only when marked for paid usage, and the switch reopens a billing block", async () => {
+    const conn = await api();
+    await act({ action: "set-admin-key", connectionId: conn.id, adminKey: ADMIN });
+    await act({ action: "set-grants", connectionId: conn.id, grants: [{ amountUsd: 500, grantedOn: "2026-10-31" }] });
+    expect(await auth.getProviderCredentials("openai")).toMatchObject({ billingBlocked: true, stageReason: "api-credits-depleted" });
+    await db.updateProviderConnection(conn.id, { studioBillingState: { status: "blocked", code: "insufficient_quota" } });
+    expect(await auth.getProviderCredentials("openai")).toMatchObject({ billingBlocked: true, stageReason: "api-billing-blocked" });
+    const view = (await (await studioRoute.GET()).json()).openaiPool;
+    expect(view.balances[conn.id].routing).toMatchObject({ known: true, depleted: true });
+    expect(view.allAccounts.find(a => a.id === conn.id).paidUsage).toBe(false);
+    let res = await act({ action: "set-paid-usage", connectionId: conn.id, enabled: true });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const stored = await db.getProviderConnectionById(conn.id);
+    expect(stored.studioOpenaiOverage.enabled).toBe(true);
+    expect(stored.studioBillingState.status).toBe("retry");
+    expect((await (await studioRoute.GET()).json()).openaiPool.allAccounts.find(a => a.id === conn.id).paidUsage).toBe(true);
+    expect(await auth.getProviderCredentials("openai", null, null, { creditStage: "funded" })).toMatchObject({ billingBlocked: true });
+    expect((await auth.getProviderCredentials("openai", null, null, { creditStage: "overage" })).connectionId).toBe(conn.id);
+    res = await act({ action: "set-paid-usage", connectionId: conn.id, enabled: false });
+    expect(res.status).toBe(200);
+    expect(await auth.getProviderCredentials("openai", null, null, { creditStage: "overage" })).toMatchObject({ billingBlocked: true });
+    expect((await act({ action: "set-paid-usage", connectionId: conn.id, enabled: "yes" })).status).toBe(400);
+    expect((await act({ action: "set-paid-usage", connectionId: "missing", enabled: true })).status).toBe(404);
+  });
+
   it("normalizes grants: rounds, sorts, and limits notes", () => {
     expect(balances.normalizeGrants([{ amountUsd: "25.005", grantedOn: "2026-11-02" }, { amountUsd: 500, grantedOn: "2026-10-31", note: "x".repeat(200) }]))
       .toEqual([{ amountUsd: 500, grantedOn: "2026-10-31", expiresOn: null, note: "x".repeat(120) }, { amountUsd: 25.01, grantedOn: "2026-11-02", expiresOn: null }]);

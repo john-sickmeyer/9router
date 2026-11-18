@@ -146,27 +146,34 @@ describe("Ultrafast admission through the Studio route", () => {
       requestControls:{provider:"codex",model:"gpt-6.2-sol",tier:"ultrafast",effort:"low"}});
     expect((await select("one")).connectionId).toBe("one");expect((await select("two")).quotaReserveUnavailable).toBe(true);
   });
-  it("returns retryable speed capacity when every connection is switched off by the monitor",async ()=>{
-    fx.accounts=[];
-    vi.spyOn(speedHealth,"monitorsUltrafast").mockReturnValue(true);
-    vi.spyOn(speedHealth,"hasSpeedSuspensions").mockResolvedValue(true);
-    const response=await handleChat(new Request("http://local/v1/responses",{ method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({model:"cx/gpt-6.2-sol@ultrafast",input:"OK",stream:true}) }));
-    expect(response.status).toBe(503);expect(response.headers.get("retry-after")).toBe("15");expect(fx.sent).toEqual([]);
-  });
-  it("returns retryable 503 before any inference when no account qualifies, and still permits a Standard request", async () => {
+  it("never refuses Ultrafast for speed: slow accounts serve instead of returning 503", async () => {
     vi.spyOn(speedHealth,"monitorsUltrafast").mockImplementation(c=>c?.tier === "ultrafast");
-    vi.spyOn(speedHealth,"filterUltrafastAccounts").mockResolvedValue([]);
+    vi.spyOn(speedHealth,"rankUltrafastAccounts").mockResolvedValue(new Map([["one",2],["two",2]]));
     const request = speed => new Request("http://local/v1/responses", { method:"POST", headers:{ "Content-Type":"application/json" },
       body:JSON.stringify({ model:"cx/gpt-6.2-sol@"+speed, input:"OK",stream:true }) });
-    const unavailable = await handleChat(request("ultrafast"));
-    expect(unavailable.status).toBe(503);expect(unavailable.headers.get("retry-after")).toBe("15");
-    expect(unavailable.headers.get("x-9router-ultrafast-health")).toBe("no-qualified-capacity");expect(fx.sent).toEqual([]);
-    const ordinary = await handleChat(request("standard"));expect(ordinary.status).toBe(200);await ordinary.text();expect(fx.sent).toHaveLength(1);
+    const served = await handleChat(request("ultrafast"));
+    expect(served.status).toBe(200);await served.text();
+    expect(served.headers.get("x-9router-ultrafast-health")).toBeNull();
+    expect(fx.sent.map(r=>r.account)).toEqual(["one"]);
+    expect(fx.sent[0].body.service_tier).toBe("ultrafast");
+  });
+  it("prefers a speed-qualified account over an earlier slow one", async () => {
+    vi.spyOn(speedHealth,"monitorsUltrafast").mockImplementation(c=>c?.tier === "ultrafast");
+    vi.spyOn(speedHealth,"rankUltrafastAccounts").mockResolvedValue(new Map([["one",2],["two",0]]));
+    const response = await handleChat(new Request("http://local/v1/responses", { method:"POST", headers:{ "Content-Type":"application/json" },
+      body:JSON.stringify({ model:"cx/gpt-6.2-sol@ultrafast", input:"OK",stream:true }) }));
+    expect(response.status).toBe(200);await response.text();expect(fx.sent.map(r=>r.account)).toEqual(["two"]);
+  });
+  it("uses normal order when speed data is unavailable instead of refusing", async () => {
+    vi.spyOn(speedHealth,"monitorsUltrafast").mockImplementation(c=>c?.tier === "ultrafast");
+    vi.spyOn(speedHealth,"rankUltrafastAccounts").mockRejectedValue(new Error("fixture"));
+    const response = await handleChat(new Request("http://local/v1/responses", { method:"POST", headers:{ "Content-Type":"application/json" },
+      body:JSON.stringify({ model:"cx/gpt-6.2-sol@ultrafast", input:"OK",stream:true }) }));
+    expect(response.status).toBe(200);await response.text();expect(fx.sent.map(r=>r.account)).toEqual(["one"]);
   });
   it("keeps recovery probes pinned to the one named eligible account even when the regular pool has alternatives", async () => {
     vi.spyOn(speedHealth,"monitorsUltrafast").mockReturnValue(true);
-    vi.spyOn(speedHealth,"filterUltrafastAccounts").mockResolvedValue([]);
+    vi.spyOn(speedHealth,"rankUltrafastAccounts").mockResolvedValue(new Map([["one",0],["two",2]]));
     const { getProviderCredentials } = await import("@/sse/services/auth.js");
     const select = id => getProviderCredentials("codex",null,"gpt-6.2-sol",{ ultrafastProbeConnectionId:id,
       requestControls:{ provider:"codex",model:"gpt-6.2-sol",tier:"ultrafast",effort:"low" } });

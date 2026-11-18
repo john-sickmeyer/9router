@@ -37,7 +37,7 @@ const samplingReason = {
   "tokenizer-unavailable": "token count unavailable",
 };
 
-export default function CodexSpeedHealth({ connection, monitor, onKeepOff, busy }) {
+export default function CodexSpeedHealth({ connection, monitor, busy }) {
   const [submitting, setSubmitting] = useState(false);
   const [queuedAt, setQueuedAt] = useState(null);
   const [error, setError] = useState(null);
@@ -68,19 +68,19 @@ export default function CodexSpeedHealth({ connection, monitor, onKeepOff, busy 
   const pending = row?.manualQueued || (queuedAt !== null && (row?.lastProbe?.at ?? 0) <= queuedAt);
   const observe = monitor.mode === "observe";
   const on = enabled && reserve?.routable && (observe || row?.eligible);
-  const label = !enabled && !row?.autoOff ? "Manually off" : row?.autoOff ? "Auto-off" : on ? "On" : "Off";
-  const reason = !enabled && !row?.autoOff ? null : reserve?.held ? "1% quota reserve" :
+  const label = !enabled ? "Manually off" : row?.status === "suspended" && !observe ? "Last resort" : on ? "On" : "Off";
+  const reason = !enabled ? null : reserve?.held ? "1% quota reserve" :
     !reserve?.routable ? "awaiting fresh quota" : observe ? "observing" : row?.probing ? "ping in progress" :
+    row?.status === "suspended" ? "measured slow; used after API credits and paid usage" :
     row?.status === "qualified" && !row.speedEligible ? "qualification expired" : row?.status || "awaiting qualification";
   return <div className="border-b border-black/10 px-3 py-2 text-xs dark:border-white/10" aria-label="Ultrafast routing and delivery">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span><span className="font-medium">Ultrafast routing {label}</span>{reason && <span className="text-text-muted"> · {reason}</span>}</span>
-      {(enabled || row?.autoOff) && <button type="button"
+      {enabled && <button type="button"
         disabled={busy || submitting || pending || row?.probing || (reserve?.held && !reserve.pingAllowed)}
         onClick={testNow} className="text-primary underline disabled:opacity-50">
         {row?.probing ? "Testing TPS…" : submitting || pending ? "TPS test queued" : "Test TPS now"}
       </button>}
-      {row?.autoOff && !enabled && <button type="button" disabled={busy} onClick={onKeepOff} className="text-primary underline">Keep off manually</button>}
     </div>
     {error && <p role="status" className="mt-1 text-red-500">{error}</p>}
     <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-text-muted">
@@ -92,7 +92,7 @@ export default function CodexSpeedHealth({ connection, monitor, onKeepOff, busy 
       <span>Sol Light ping <strong className="text-text-primary">{tps(row?.lastProbe?.tps)}</strong>{row?.lastProbe && ` · ${time(row.lastProbe.at)}`}</span>
       {row?.lastProbe?.reason && <span>{row.lastProbe.reason}</span>}
       {row?.lastObservation?.reason && <span>Latest live response · {samplingReason[row.lastObservation.reason] || row.lastObservation.reason}</span>}
-      {row && (enabled || row.autoOff) && <span>{reserve?.held && !reserve.pingAllowed ? "Speed ping waits for quota" : row.probing ? "Ping running" :
+      {row && enabled && <span>{reserve?.held && !reserve.pingAllowed ? "Speed ping waits for quota" : row.probing ? "Ping running" :
         row.activeRequests?.length && row.nextProbe <= Date.now() ? "Ping due after live traffic" : "Next ping " + time(row.nextProbe)}</span>}
     </div>
     {row?.activeRequests?.map(request => <div key={request.requestId} className="mt-1" title={request.sessionId || request.requestId}>

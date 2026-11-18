@@ -35,8 +35,8 @@ export default function StudioOpenaiPool({ pool, reload }) {
     finally { setBusy(null); }
   }
   return <section className="border border-border rounded-xl p-5 space-y-3" aria-label="OpenAI account pool">
-    <h2 className="text-xl font-semibold">OpenAI API first, then Codex OAuth</h2>
-    <p className="text-sm text-text-muted">The existing Happier model choices use API credits first. If the API cannot serve the selected model, speed and effort, eligible OAuth accounts take over. Proxy Pools configure network connections; they are not needed for account routing.</p>
+    <h2 className="text-xl font-semibold">OpenAI API credits, Codex, then paid usage</h2>
+    <p className="text-sm text-text-muted">The existing Happier model choices use API credits first. If no API account with credits can serve the selected model, speed and effort, eligible Codex OAuth accounts take over, then API accounts marked for paid usage in the grant balances below. Ultrafast speed tests reorder accounts but never switch them off or refuse a request. Proxy Pools configure network connections; they are not needed for account routing.</p>
     <p className="text-sm text-text-muted">Recorded API token costs reduce the estimated credit balance. At zero, requests use OAuth automatically without repeated API probes. An actual billing error can trigger fallback sooner. OpenAI manages Auto Recharge and credit expiration.</p>
     {pool.credit && <div className="border border-border rounded-lg p-3 space-y-1" aria-label="OpenAI estimated credit balance">
       <p className="font-semibold">Estimated credit remaining: ${pool.credit.remainingUsd.toFixed(2)}</p>

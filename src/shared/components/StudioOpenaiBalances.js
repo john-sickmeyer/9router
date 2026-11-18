@@ -52,12 +52,29 @@ function AccountBalance({ account, balance, reload, setMessage }) {
     finally { setBusy(null); }
   }
   const status = account.billing?.status === "blocked" ? "OpenAI is refusing requests (billing)" : account.isActive ? "Active" : "Paused";
+  const routing = balance?.routing;
+  const routingText = !routing?.known ? "No credit estimate: runs until OpenAI refuses requests"
+    : !routing.depleted ? `Credits first · about ${usd(routing.remainingUsd)} left`
+    : account.paidUsage ? "Credits used · continuing on paid usage after other accounts' credits and Codex"
+    : "Credits used · not routed";
+  async function togglePaidUsage(enabled) {
+    await run("paid", { action: "set-paid-usage", connectionId: account.id, enabled },
+      enabled ? `${account.name} can continue on paid usage.` : `${account.name} will stop when its credits are used.`);
+  }
   return <div className="border-t border-border pt-3 space-y-2" aria-label={`OpenAI balance for ${account.name}`}>
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <p className="font-medium">{account.name || "OpenAI API account"} <span className="text-sm text-text-muted">· {status}</span></p>
       {balance?.configured && <p className={`font-semibold ${balance.overdrawn ? "text-red-500" : ""}`}>
         {balance.remainingUsd === null ? (balance.grants?.length ? "Balance not read yet" : "Add grants to see the balance") : `${usd(balance.remainingUsd)} ${balance.overdrawn ? "overdrawn" : "remaining"}`}
       </p>}
+    </div>
+    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <span className="text-text-muted">{routingText}</span>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" aria-label={`Continue on paid usage after credits for ${account.name}`} checked={account.paidUsage === true}
+          disabled={busy !== null} onChange={e => togglePaidUsage(e.target.checked)} />
+        Continue on paid usage after credits are used
+      </label>
     </div>
     {!balance?.configured && <form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); run("key", { action: "set-admin-key", connectionId: account.id, adminKey: key }, `Admin key saved and verified for ${account.name}.`).then(ok => { if (ok) setKey(""); }); }}>
       <label className="text-sm flex-1 min-w-[16rem]">Admin key for this account’s OpenAI organization
@@ -115,7 +132,8 @@ export default function StudioOpenaiBalances({ pool, reload }) {
       <h2 className="text-xl font-semibold">OpenAI API grant balances</h2>
       {configured.length > 0 && <button disabled={busy} onClick={refresh} className="border border-border rounded px-4 py-2 disabled:opacity-50">{busy ? "Refreshing…" : "Refresh balances"}</button>}
     </div>
-    <p className="text-sm text-text-muted">Each OpenAI account is a separate organization. Add that organization’s admin key and the grants you received. The balance is your grants minus what OpenAI has billed since the first grant. OpenAI does not let admin keys read grant balances, so the grants come from you. Reading costs is free and does not use credit. Routing is unchanged: accounts keep running until OpenAI refuses requests.</p>
+    <p className="text-sm text-text-muted">Each OpenAI account is a separate organization. Add that organization’s admin key and the grants you received. The balance is your grants minus what OpenAI has billed since the first grant. OpenAI does not let admin keys read grant balances, so the grants come from you. Reading costs is free and does not use credit.</p>
+    <p className="text-sm text-text-muted">Routing order: API accounts with credits, then Codex subscriptions, then API accounts marked for paid usage. An account counts as out of credits when its grants minus the larger of OpenAI’s billed cost and 9Router’s recorded cost reaches zero. Accounts without grants recorded run until OpenAI refuses them. Paid usage only works if the OpenAI organization itself accepts paid requests; this switch does not change OpenAI billing settings.</p>
     {tracked.length > 0 && <p className="font-semibold">{tracked.length} of {accounts.length} accounts tracked · {usd(totals.grants)} granted · {usd(totals.billed)} billed · {usd(totals.grants - totals.billed)} {totals.grants - totals.billed < 0 ? "overdrawn" : "remaining"}</p>}
     {accounts.map(account => <AccountBalance key={account.id} account={account} balance={balances[account.id]} reload={reload} setMessage={setMessage} />)}
     <p role="status" className="text-sm">{message}</p>

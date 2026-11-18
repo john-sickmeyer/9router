@@ -326,6 +326,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     if (request?.signal?.aborted) return errorResponse(499, "Request aborted");
     const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, {
       requestedModel: requestedModel || model, requestControls, preferredConnectionId: turnRoute?.preferredConnectionId,
+      creditStage: poolOutcome?.stage?.creditStage, speedStage: poolOutcome?.stage?.speedStage,
     });
 
     if (credentials?.quotaReserveUnavailable) {
@@ -333,20 +334,28 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       return errorResponse(503, credentials.lastError, {
         "Retry-After":"30", "x-9router-codex-quota":credentials.reserveHeld ? "reserved" : "awaiting-quota" });
     }
-    if (credentials?.ultrafastUnavailable) {
-      if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.reason = "ultrafast-speed-unavailable"; }
-      return errorResponse(503, `No recently speed-qualified Ultrafast account for ${provider}/${model}. Recovery probes are running. Retry shortly.`,
-        { "Retry-After": "15", "x-9router-ultrafast-health": "no-qualified-capacity" });
+    if (credentials?.stageEmpty) {
+      // This routing stage had no candidate; the shared route moves to its next stage.
+      if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.empty = excludeConnectionIds.size === 0; poolOutcome.reason = credentials.stageReason; }
+      if (excludeConnectionIds.size) return errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable", lastHeaders);
+      return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, `No ${provider} account in this routing stage for ${model}.`);
     }
     if (credentials?.noEligibleControls) {
-      if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.reason ||= "api-model-unavailable"; }
+      if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.empty = excludeConnectionIds.size === 0; poolOutcome.reason ||= "api-model-unavailable"; }
       return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, `No eligible account for ${provider}/${model} at ${requestControls?.tier || "standard"} speed and ${requestControls?.effort || "default"} effort. Refresh account capabilities in Studio controls.`);
     }
 
     // All accounts unavailable
     if (!credentials || credentials.allRateLimited || credentials.billingBlocked) {
-      if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.reason ||= credentials?.billingBlocked ? "api-billing-blocked" : "api-capacity-unavailable"; }
-      if (credentials?.billingBlocked) return errorResponse(503, "OpenAI API billing is suspended. Retry the API account in Studio controls after restoring credits or limits.");
+      // A stage with no account to try should not mask an earlier, more useful failure.
+      if (poolOutcome && !excludeConnectionIds.size && (!credentials || credentials.stageReason === "api-paid-usage-unavailable")) poolOutcome.empty = true;
+      if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.reason ||= credentials?.stageReason
+        || (credentials?.billingBlocked ? "api-billing-blocked" : `${provider === "openai" ? "api" : provider}-capacity-unavailable`); }
+      if (credentials?.billingBlocked) return errorResponse(503, credentials.stageReason === "api-paid-usage-unavailable"
+        ? "No OpenAI API account is available for paid usage. Mark an account in Studio controls to continue after credits are depleted."
+        : credentials.stageReason === "api-credits-depleted"
+          ? "OpenAI API credits are depleted. Record new grants, or mark an account for paid usage in Studio controls."
+          : "OpenAI API billing is suspended. Retry the API account in Studio controls after restoring credits or limits.");
       if (credentials?.allRateLimited) {
         const errorMsg = lastError || credentials.lastError || "Unavailable";
         const status = HTTP_STATUS.SERVICE_UNAVAILABLE;
@@ -401,7 +410,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         ...(sessionId ? {sessionId} : {}),
         provider, model, requestedTier: requestControls.tier || "default",
         requestedEffort: requestControls.effort,
-        ...(poolOutcome ? { routePolicy: "openai-api-first", fallbackReason: poolOutcome.fallbackReason } : {}), ...event,
+        ...(poolOutcome ? { routePolicy: "openai-api-first", routeStage: poolOutcome.stage?.name, fallbackReason: poolOutcome.fallbackReason } : {}), ...event,
       }); } : null,
       credentials: turnRoute ? { ...refreshedCredentials, codexTurnRoute: turnRoute } : refreshedCredentials,
       log,
