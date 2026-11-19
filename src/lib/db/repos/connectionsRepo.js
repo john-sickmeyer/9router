@@ -138,25 +138,28 @@ export function claudeLoginEmail(connection) {
 
 export async function replaceClaudeLogin(id, attempt, account, tokens) {
   const db = await getAdapter();
+  const conflict = message => Object.assign(new Error(message), { code: "CLAUDE_LOGIN_CONFLICT" });
   return db.transaction(() => {
     const existing = rowToConn(db.get("SELECT * FROM providerConnections WHERE id=?", [id]));
     if (existing?.provider !== "claude" || existing.authType !== "oauth") return null;
     const settings = existing.providerSpecificData || {};
     const email = account.email.trim().toLowerCase();
     const expectedId = settings.claudeAccountId || attempt.accountId;
-    const expectedEmail = claudeLoginEmail(existing) || attempt.email;
-    if (expectedId ? account.uuid !== expectedId : !expectedEmail || email !== expectedEmail) {
-      throw new Error("This login belongs to a different Claude account. Sign in again with the selected account.");
+    const currentEmail = claudeLoginEmail(existing);
+    const matches = expectedId ? account.uuid === expectedId :
+      email === attempt.email && (!currentEmail || email === currentEmail);
+    if (!matches) {
+      throw conflict("This login belongs to a different Claude account. Sign in again with the selected account.");
     }
     if ((settings.claudeReauthorizedAt || null) !== attempt.previousLoginAt) {
-      throw new Error("This connection was reauthorized in another window. Refresh the page to see its current login.");
+      throw conflict("This connection was reauthorized in another window. Refresh the page to see its current login.");
     }
     // If an unlabelled legacy row has lost its original profile, the operator
     // supplies its intended email. Do not let that claim take another row's identity.
-    if (!expectedId && !claudeLoginEmail(existing)) {
+    if (!expectedId && !currentEmail) {
       const others = db.all("SELECT * FROM providerConnections WHERE provider='claude' AND authType='oauth' AND id<>?", [id]);
       if (others.map(rowToConn).some(c => claudeLoginEmail(c) === email || c.providerSpecificData?.claudeAccountId === account.uuid)) {
-        throw new Error("This Claude account already belongs to another connection.");
+        throw conflict("This Claude account already belongs to another connection.");
       }
     }
     const now = new Date();

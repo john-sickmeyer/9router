@@ -171,7 +171,7 @@ async function fetchClaudeUsageRaw(accessToken, proxyOptions = null, signal) {
     }
     if (oauthResponse.status === 401) {
       await oauthResponse.body?.cancel();
-      return { message: "Claude authentication has expired. Refresh the connection and try again." };
+      return { message: "Claude authentication has expired. Select Reauthorize on this connection to sign in again." };
     }
 
     // Fallback: legacy settings + org usage endpoint

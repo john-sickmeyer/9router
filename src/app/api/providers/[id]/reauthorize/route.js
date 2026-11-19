@@ -82,7 +82,7 @@ export async function POST(request, { params }) {
     return saved ? Response.json(saved) : fail("Connection no longer exists.", 404);
   } catch (error) {
     // Only the identity/attempt conflicts above are suitable for the dashboard.
-    if (error.message.startsWith("This ")) return fail(error.message, 409);
+    if (error.code === "CLAUDE_LOGIN_CONFLICT") return fail(error.message, 409);
     return fail("Could not save the new Claude login. Try again.", 500);
   }
 }
