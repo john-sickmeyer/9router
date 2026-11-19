@@ -19,6 +19,7 @@ import ModelRow from "./ModelRow";
 import PassthroughModelsSection from "./PassthroughModelsSection";
 import CompatibleModelsSection from "./CompatibleModelsSection";
 import ConnectionRow from "./ConnectionRow";
+import ClaudeReauthorizeModal from "@/shared/components/ClaudeReauthorizeModal";
 import AddApiKeyModal from "./AddApiKeyModal";
 import EditCompatibleNodeModal from "./EditCompatibleNodeModal";
 import AddCustomModelModal from "./AddCustomModelModal";
@@ -53,6 +54,7 @@ export default function ProviderDetailPage() {
   const [providerNode, setProviderNode] = useState(null);
   const [proxyPools, setProxyPools] = useState([]);
   const [showOAuthModal, setShowOAuthModal] = useState(false);
+  const [reauthorizeConnection, setReauthorizeConnection] = useState(null);
   const [showXiaomiMimoModal, setShowXiaomiMimoModal] = useState(false);
   const [showIFlowCookieModal, setShowIFlowCookieModal] = useState(false);
   const [showAddApiKeyModal, setShowAddApiKeyModal] = useState(false);
@@ -1050,6 +1052,7 @@ export default function ProviderDetailPage() {
             <div className="flex-1 min-w-0">
               <ConnectionRow
                 connection={conn}
+                onReauthorize={providerId === "claude" && conn.authType === "oauth" ? () => setReauthorizeConnection(conn) : undefined}
                 proxyPools={proxyPools}
                 isOAuth={isOAuth}
                 isFirst={index === 0}
@@ -1901,6 +1904,16 @@ export default function ProviderDetailPage() {
       )}
 
       {/* Xiaomi Desktop: auto-import local credentials modal */}
+      {reauthorizeConnection && (
+        <ClaudeReauthorizeModal key={reauthorizeConnection.id} connection={reauthorizeConnection}
+          onClose={() => setReauthorizeConnection(null)}
+          onAuthorized={async (id) => {
+            const response = await fetch("/api/usage/" + encodeURIComponent(id) + "?force=1");
+            await fetchConnections();
+            return response.json();
+          }}
+        />
+      )}
       <XiaomiMimoAuthModal
         isOpen={showXiaomiMimoModal}
         onSuccess={handleOAuthSuccess}

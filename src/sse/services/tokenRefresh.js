@@ -164,7 +164,7 @@ function _refreshProjectId(provider, connectionId, accessToken) {
  * @param {object} newCredentials
  * @returns {Promise<boolean>}
  */
-export async function updateProviderCredentials(connectionId, newCredentials) {
+export async function updateProviderCredentials(connectionId, newCredentials, options) {
   try {
     const updates = {};
 
@@ -199,12 +199,12 @@ export async function updateProviderCredentials(connectionId, newCredentials) {
     }
     if (newCredentials.projectId)            updates.projectId = newCredentials.projectId;
 
-    const result = await updateProviderConnection(connectionId, updates);
+    const result = await updateProviderConnection(connectionId, updates, options);
     log.info("TOKEN_REFRESH", "Credentials updated in localDb", {
       connectionId,
       success: !!result
     });
-    return !!result;
+    return !!result && (!options?.ifUnchanged || !updates.accessToken || result.accessToken === updates.accessToken);
   } catch (error) {
     log.error("TOKEN_REFRESH", "Error updating credentials in localDb", {
       connectionId,
@@ -240,7 +240,7 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
     const credsRefreshMs = Date.parse(creds.lastRefreshAt || "");
     const dbIsNewer = Number.isFinite(latestRefreshMs)
       && (!Number.isFinite(credsRefreshMs) || latestRefreshMs > credsRefreshMs);
-    if (dbIsNewer && latest.refreshToken && latest.refreshToken !== creds.refreshToken) {
+    if ((dbIsNewer || provider === "claude") && latest?.refreshToken && latest.refreshToken !== creds.refreshToken) {
       creds = {
         ...creds,
         refreshToken: latest.refreshToken,
@@ -274,7 +274,13 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
       };
 
       // Persist to DB (non-blocking path continues below)
-      await updateProviderCredentials(creds.connectionId, mergedCreds);
+      const guard = provider === "claude" ? { ifUnchanged: { refreshToken: creds.refreshToken } } : undefined;
+      const saved = await updateProviderCredentials(creds.connectionId, mergedCreds, guard);
+      if (guard && !saved && creds.connectionId) {
+        const current = await getProviderConnectionById(creds.connectionId);
+        if (current) return { ...creds, accessToken: current.accessToken, refreshToken: current.refreshToken,
+          expiresAt: current.expiresAt, lastRefreshAt: current.lastRefreshAt };
+      }
 
       creds = {
         ...creds,

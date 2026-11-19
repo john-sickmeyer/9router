@@ -129,6 +129,58 @@ export async function getProviderConnectionById(id) {
   return rowToConn(row);
 }
 
+// Older Claude connections often have only an operator-entered email in the name.
+export function claudeLoginEmail(connection) {
+  const label = [connection.email, connection.name, connection.displayName]
+    .find(value => typeof value === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()));
+  return label?.trim().toLowerCase() || null;
+}
+
+export async function replaceClaudeLogin(id, attempt, account, tokens) {
+  const db = await getAdapter();
+  return db.transaction(() => {
+    const existing = rowToConn(db.get("SELECT * FROM providerConnections WHERE id=?", [id]));
+    if (existing?.provider !== "claude" || existing.authType !== "oauth") return null;
+    const settings = existing.providerSpecificData || {};
+    const email = account.email.trim().toLowerCase();
+    const expectedId = settings.claudeAccountId || attempt.accountId;
+    const expectedEmail = claudeLoginEmail(existing) || attempt.email;
+    if (expectedId ? account.uuid !== expectedId : !expectedEmail || email !== expectedEmail) {
+      throw new Error("This login belongs to a different Claude account. Sign in again with the selected account.");
+    }
+    if ((settings.claudeReauthorizedAt || null) !== attempt.previousLoginAt) {
+      throw new Error("This connection was reauthorized in another window. Refresh the page to see its current login.");
+    }
+    // If an unlabelled legacy row has lost its original profile, the operator
+    // supplies its intended email. Do not let that claim take another row's identity.
+    if (!expectedId && !claudeLoginEmail(existing)) {
+      const others = db.all("SELECT * FROM providerConnections WHERE provider='claude' AND authType='oauth' AND id<>?", [id]);
+      if (others.map(rowToConn).some(c => claudeLoginEmail(c) === email || c.providerSpecificData?.claudeAccountId === account.uuid)) {
+        throw new Error("This Claude account already belongs to another connection.");
+      }
+    }
+    const now = new Date();
+    const at = now.toISOString();
+    const updated = {
+      ...existing, email: account.email.trim(), accessToken: tokens.accessToken, refreshToken: tokens.refreshToken,
+      expiresIn: tokens.expiresIn, expiresAt: new Date(now.getTime() + tokens.expiresIn * 1000).toISOString(),
+      lastRefreshAt: at, updatedAt: at,
+      ...(tokens.scope ? { scope: tokens.scope } : {}),
+      providerSpecificData: { ...settings, claudeAccountId: account.uuid, claudeReauthorizedAt: at },
+    };
+    // A credential check establishes identity. Independent model quota holds
+    // survive even when a later 401 became the account's most recent error.
+    if (Number(existing.errorCode) === 401 || existing.testStatus === "expired") {
+      const held = Date.parse(existing.rateLimitedUntil) > now.getTime()
+        || Object.entries(existing).some(([key, value]) => key.startsWith(MODEL_LOCK_PREFIX) && Date.parse(value) > now.getTime());
+      Object.assign(updated, { testStatus: held ? "unavailable" : "active", lastError: null, lastErrorAt: null, errorCode: null });
+      if (!held) updated.backoffLevel = 0;
+    }
+    upsert(db, updated);
+    return { id, email: updated.email };
+  });
+}
+
 // Called in the same transaction as the health transition. Recovery may only
 // reopen the exact connection and identity that this monitor closed.
 export function setUltrafastRoutingInTransaction(db, id, owner, active) {

@@ -58,6 +58,15 @@ export async function refreshAndUpdateCredentials(connection, force = false, pro
 
   // Refresh token reused/invalidated — token family is revoked; do not continue with the dead token.
   if (refreshResult && isUnrecoverableRefreshError(refreshResult)) {
+    if (connection.provider === "claude") {
+      const current = await getProviderConnectionById(connection.id);
+      if (current?.refreshToken && current.refreshToken !== connection.refreshToken) return { connection: current, refreshed: true };
+      // A proactive refresh can be rejected while the access token still works.
+      if (!force && Date.parse(connection.expiresAt) > Date.now()) return { connection, refreshed: false };
+      const error = new Error("Claude rejected this saved login. Select Reauthorize on this connection to sign in again.");
+      error.code = "claude_reauthorization_required";
+      throw error;
+    }
     throw new Error("Refresh token invalid or reused. Please re-authorize the connection.");
   }
 
@@ -115,6 +124,12 @@ export async function refreshAndUpdateCredentials(connection, force = false, pro
   }
 
   // Update database
+  if (connection.provider === "claude") {
+    updateData.lastRefreshAt = now;
+    const saved = await updateProviderConnection(connection.id, updateData, { ifUnchanged: { refreshToken: credentials.refreshToken } });
+    if (!saved) throw new Error("Connection no longer exists.");
+    return { connection: saved, refreshed: true };
+  }
   await updateProviderConnection(connection.id, updateData);
 
   // Return updated connection
@@ -175,6 +190,9 @@ export async function GET(request, { params }) {
         const result = await refreshAndUpdateCredentials(connection, false, proxyOptions);
         connection = result.connection;
       } catch (refreshError) {
+        if (refreshError.code === "claude_reauthorization_required") {
+          return Response.json({ error: refreshError.message, code: refreshError.code }, { status: 401 });
+        }
         console.error("[Usage API] Credential refresh failed:", refreshError);
         return Response.json({
           error: `Credential refresh failed: ${refreshError.message}`
@@ -194,6 +212,9 @@ export async function GET(request, { params }) {
         connection = retryResult.connection;
         usage = await getUsageForProvider(connection, proxyOptions, { force });
       } catch (retryError) {
+        if (retryError.code === "claude_reauthorization_required") {
+          return Response.json({ error: retryError.message, code: retryError.code }, { status: 401 });
+        }
         console.warn(`[Usage] ${connection.provider}: force refresh failed: ${retryError.message}`);
       }
     }

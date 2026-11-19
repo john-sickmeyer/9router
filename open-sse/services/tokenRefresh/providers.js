@@ -82,7 +82,7 @@ function buildRefreshBody(profile, config, refreshToken) {
   return { format: "form", body: new URLSearchParams(payload) };
 }
 
-export async function refreshAccessToken(provider, refreshToken, credentials, log) {
+export async function refreshAccessToken(provider, refreshToken, credentials, log, proxyOptions = null) {
   const config = PROVIDERS[provider];
   const profile = REFRESH_PROFILES[provider] || {};
   const url = resolveRefreshUrl(provider, config, profile);
@@ -107,9 +107,16 @@ export async function refreshAccessToken(provider, refreshToken, credentials, lo
       Accept: "application/json",
       ...(profile.extraHeaders ? (profile.extraHeaders(credentials, config) || {}) : {}),
     };
-    const response = await fetch(url, { method: "POST", headers, body });
+    const init = { method: "POST", headers, body };
+    const response = proxyOptions ? await proxyAwareFetch(url, init, proxyOptions) : await fetch(url, init);
 
     if (!response.ok) {
+      if (provider === "claude") {
+        const data = await response.json().catch(() => null);
+        const code = typeof data?.error === "string" ? data.error : data?.error?.type;
+        log?.warn?.("TOKEN_REFRESH", "Claude credential refresh rejected", { status: response.status });
+        return [400, 401].includes(response.status) && code === "invalid_grant" ? { error: "invalid_grant" } : null;
+      }
       const errorText = await response.text();
       log?.error?.("TOKEN_REFRESH", `Failed to refresh token for ${provider}`, {
         status: response.status,
@@ -195,8 +202,8 @@ export async function refreshClineToken(refreshToken, log) {
 }
 
 // Claude OAuth: JSON body, client_id only. Delegate to refreshAccessToken("claude", ...).
-export async function refreshClaudeOAuthToken(refreshToken, log) {
-  return refreshAccessToken("claude", refreshToken, {}, log);
+export async function refreshClaudeOAuthToken(refreshToken, log, proxyOptions = null) {
+  return refreshAccessToken("claude", refreshToken, {}, log, proxyOptions);
 }
 
 export async function refreshGoogleToken(refreshToken, clientId, clientSecret, log) {

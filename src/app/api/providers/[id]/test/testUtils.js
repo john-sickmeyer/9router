@@ -5,7 +5,6 @@ import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, AI_PROVIDERS
 import { getDefaultModel } from "open-sse/config/providerModels.js";
 import { probeBedrockCredentials } from "open-sse/executors/bedrock.js";
 import { resolveOllamaLocalHost, PROVIDERS } from "open-sse/config/providers.js";
-import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { CODEX_CLI_VERSION } from "open-sse/config/appConstants.js";
 import { validateMoonshotKey } from "open-sse/services/moonshot.js";
 import { validateLithosKey } from "open-sse/services/lithosai.js";
@@ -25,7 +24,6 @@ import {
   GEMINI_CONFIG,
   ANTIGRAVITY_CONFIG,
   KIRO_CONFIG,
-  CLAUDE_CONFIG,
   CLINE_CONFIG,
   KILOCODE_CONFIG,
   KIMCHI_CONFIG,
@@ -33,6 +31,7 @@ import {
 import { buildClineHeaders } from "@/shared/utils/clineAuth";
 import { hasWebIdentityProbe, fetchWebIdentity } from "open-sse/services/webIdentity.js";
 import { checkClaudeQuota } from "@/sse/services/claudeQuota.js";
+import { refreshClaudeOAuthToken } from "open-sse/services/tokenRefresh/providers.js";
 import { claudeQuotaLockUpdate } from "@/sse/services/claudeQuotaRecovery.js";
 import { getEarliestModelLockUntil, buildModelLockUpdate } from "open-sse/services/accountFallback.js";
 
@@ -295,20 +294,9 @@ async function refreshOAuthToken(connection) {
     }
 
     if (provider === "claude") {
-      // proxyAwareFetch, not bare fetch: the curved dispatcher is required to
-      // survive the DPI that RSTs Node's default ClientHello.
-      const response = await proxyAwareFetch(CLAUDE_CONFIG.tokenUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Accept": "application/json" },
-        body: JSON.stringify({
-          grant_type: "refresh_token",
-          refresh_token: refreshToken,
-          client_id: CLAUDE_CONFIG.clientId,
-        }),
-      });
-      if (!response.ok) return null;
-      const data = await response.json();
-      return { accessToken: data.access_token, expiresIn: data.expires_in, refreshToken: data.refresh_token || refreshToken };
+      const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData);
+      const tokens = await refreshClaudeOAuthToken(refreshToken, console, proxy);
+      return tokens?.accessToken ? tokens : null;
     }
 
     if (provider === "kiro") {
@@ -1066,7 +1054,8 @@ export async function testSingleConnection(id) {
     }
   }
 
-  const updated = await updateProviderConnection(id, updateData);
+  const guard = connection.provider === "claude" ? { ifUnchanged: { refreshToken: connection.refreshToken } } : undefined;
+  const updated = await updateProviderConnection(id, updateData, guard);
   const retryAfter = getEarliestModelLockUntil(updated);
   const warning = result.valid
     ? updated?.studioBillingState

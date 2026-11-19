@@ -388,6 +388,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
     let result;
     try {
+    const refreshGuard = provider === "claude" ? { ifUnchanged: { refreshToken: credentials.refreshToken } } : undefined;
     result = await handleChatCore({
       body: { ...structuredClone(body), model: `${provider}/${model}` },
       modelInfo: { provider, model },
@@ -448,7 +449,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           ...newCreds,
           existingProviderSpecificData: credentials.providerSpecificData,
           testStatus: "active"
-        });
+        }, refreshGuard);
       },
       onRequestSuccess: async () => {
         await clearAccountError(credentials.connectionId, credentials, controlLockKey(model, requestControls));
