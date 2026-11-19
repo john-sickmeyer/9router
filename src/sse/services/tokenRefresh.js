@@ -199,7 +199,9 @@ export async function updateProviderCredentials(connectionId, newCredentials, op
     }
     if (newCredentials.projectId)            updates.projectId = newCredentials.projectId;
 
-    const result = await updateProviderConnection(connectionId, updates, options);
+    const result = options
+      ? await updateProviderConnection(connectionId, updates, options)
+      : await updateProviderConnection(connectionId, updates);
     log.info("TOKEN_REFRESH", "Credentials updated in localDb", {
       connectionId,
       success: !!result

@@ -1054,8 +1054,9 @@ export async function testSingleConnection(id) {
     }
   }
 
-  const guard = connection.provider === "claude" ? { ifUnchanged: { refreshToken: connection.refreshToken } } : undefined;
-  const updated = await updateProviderConnection(id, updateData, guard);
+  const updated = connection.provider === "claude"
+    ? await updateProviderConnection(id, updateData, { ifUnchanged: { refreshToken: connection.refreshToken } })
+    : await updateProviderConnection(id, updateData);
   const retryAfter = getEarliestModelLockUntil(updated);
   const warning = result.valid
     ? updated?.studioBillingState

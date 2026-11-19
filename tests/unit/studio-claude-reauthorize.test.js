@@ -118,6 +118,20 @@ it("reports an invalid grant before a quota cooldown, and does not label a trans
   expect(await response.json()).toMatchObject({ retryAt: expect.any(String) });
 });
 
+it("keeps independently authorized Claude grants on the same connection out of each other's pending refresh", async () => {
+  const { withCredentialRefreshLock } = await import("open-sse/services/oauthCredentialManager.js");
+  let release;
+  const old = withCredentialRefreshLock("claude", { id: "row", refreshToken: "older" },
+    () => new Promise(resolve => { release = resolve; }));
+  await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+  try {
+    const fresh = withCredentialRefreshLock("claude", { id: "row", refreshToken: "newer" }, () => "fresh");
+    release("old");
+    expect(await fresh).toBe("fresh");
+    expect(await old).toBe("old");
+  } finally { release("old"); }
+});
+
 it("deduplicates a quota refresh against the background refresh, and keeps a newer interactive login during an in-flight refresh", async () => {
   const row = await create();
   const { refreshClaudeOAuthToken } = await import("open-sse/services/tokenRefresh/providers.js");

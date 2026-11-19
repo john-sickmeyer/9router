@@ -121,6 +121,9 @@ export function mergeRefreshedCredentials(provider, currentCredentials, refreshe
 }
 
 function getRefreshLockKey(provider, credentials) {
+  // A new Claude sign-in on the same row must never join the old grant's
+  // pending refresh. The database guard also checks this same input token.
+  if (provider === "claude" && credentials?.refreshToken) return "claude:" + credentials.refreshToken;
   const stableId =
     credentials?.connectionId ||
     credentials?.id ||
