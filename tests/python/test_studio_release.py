@@ -27,6 +27,7 @@ class ReleaseTest(unittest.TestCase):
         with closing(sqlite3.connect(self.database)) as db, db:
             db.execute('CREATE TABLE accounts (value TEXT)')
             db.execute("INSERT INTO accounts VALUES ('original')")
+            db.execute('CREATE TABLE providerConnections (id TEXT PRIMARY KEY, provider TEXT NOT NULL)')
         self.old = self.root / 'releases' / ('a' * 40)
         self.new = self.root / 'releases' / ('b' * 40)
         for directory in (self.old, self.new):
@@ -77,6 +78,59 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual((self.root / 'current').resolve(), self.old)
         self.assertFalse((self.root / 'maintenance').exists())
 
+    def test_healthy_worker_accepts_account_added_after_preflight(self):
+        frozen = [('account-a', 'claude'), ('account-b', 'anthropic')]
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.executemany('INSERT INTO providerConnections VALUES (?, ?)', frozen)
+        with mock.patch.object(release, 'status', return_value={'pending': []}), mock.patch.object(release, 'health', side_effect=[frozen[:1], frozen]) as health:
+            release.activate(self.new.name, False)
+        health.assert_called_with(self.new.name, frozen)
+        self.assertEqual((self.root / 'current').resolve(), self.new)
+        self.assertFalse((self.root / 'maintenance').exists())
+
+    def test_account_added_during_drain_is_required_on_new_release_and_rollback(self):
+        initial = [('account-a', 'claude')]
+        frozen = initial + [('account-b', 'anthropic')]
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.executemany('INSERT INTO providerConnections VALUES (?, ?)', initial)
+
+        def status():
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute('INSERT INTO providerConnections VALUES (?, ?)', frozen[1])
+            return {'pending': []}
+
+        def health(rev, baseline=None, **kwargs):
+            if baseline is None:
+                return initial
+            self.assertEqual(baseline, frozen)
+            if rev == self.new.name:
+                raise RuntimeError('New worker omitted the account added during drain')
+            return frozen
+
+        with mock.patch.object(release, 'status', side_effect=status), mock.patch.object(release, 'health', side_effect=health):
+            with self.assertRaisesRegex(RuntimeError, 'New release did not pass health check'):
+                release.activate(self.new.name, False)
+        self.assertEqual((self.root / 'current').resolve(), self.old)
+        self.assertFalse((self.root / 'maintenance').exists())
+
+    def test_provider_changed_during_drain_defers_update_and_restores_exact_snapshot(self):
+        initial = [('account-a', 'claude')]
+        updated = [('account-a', 'anthropic')]
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.executemany('INSERT INTO providerConnections VALUES (?, ?)', updated)
+
+        def health(rev, baseline=None, **kwargs):
+            self.assertEqual(rev, self.old.name)
+            if baseline is not None:
+                self.assertEqual(baseline, updated)
+            return initial if baseline is None else updated
+
+        with mock.patch.object(release, 'status', return_value={'pending': []}), mock.patch.object(release, 'health', side_effect=health):
+            with self.assertRaisesRegex(RuntimeError, 'removed or reassigned'):
+                release.activate(self.new.name, False)
+        self.assertEqual((self.root / 'current').resolve(), self.old)
+        self.assertFalse((self.root / 'maintenance').exists())
+
     def test_transport_drain_waits_for_http_then_ignores_stale_audit(self):
         states = [
             {'pending': [], 'transport': {'version': 1, 'activeCount': 1, 'pending': ['active']}},
@@ -111,6 +165,9 @@ class ReleaseTest(unittest.TestCase):
         backup = self.root / 'snapshot'
         backup.mkdir()
         (backup / self.plist.name).write_bytes(self.plist.read_bytes())
+        identities = [('linked-account', 'anthropic')]
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.executemany('INSERT INTO providerConnections VALUES (?, ?)', identities)
         with closing(sqlite3.connect(self.database)) as source, closing(sqlite3.connect(backup / 'data.sqlite')) as dest:
             source.backup(dest)
         release.switch(self.new)
@@ -118,7 +175,9 @@ class ReleaseTest(unittest.TestCase):
         (self.root / 'maintenance').touch()
         (self.root / 'activation-in-progress.json').write_text(json.dumps({
             'previous': str(self.old), 'backup': str(backup), 'backedUp': True}))
-        with mock.patch.object(release, 'health', return_value=[]): release.recover()
+        with mock.patch.object(release, 'health', return_value=identities) as health:
+            release.recover()
+        health.assert_called_once_with(self.old.name, identities, validate_catalog=False)
         self.assertEqual((self.root / 'current').resolve(), self.old)
         self.assertEqual(self.value(), 'original')
         self.assertFalse((self.root / 'maintenance').exists())
