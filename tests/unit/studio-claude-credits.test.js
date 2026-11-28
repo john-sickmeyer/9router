@@ -6,7 +6,7 @@ import { CREDIT_PROBE, CREDIT_RECHECK_MS, LEGACY_CREDIT_RECHECK_MS } from "../..
 const { state } = vi.hoisted(() => ({ state: {} }));
 vi.mock("@/lib/db/driver.js", () => ({ getAdapter: async () => state.adapter }));
 const { saveClaudeCreditLink, eligibleClaudeCreditKeys, suspendClaudeCredits, debitClaudeCredit, claudeCreditDashboard,
-  claimClaudeCreditProbe, finishClaudeCreditProbe } =
+  claimClaudeCreditProbe, finishClaudeCreditProbe, noteClaudeCreditCapacity, suspendClaudeCreditCapacity } =
   await import("@/lib/db/repos/claudeCreditsRepo.js");
 const { runClaudeCreditRecovery } = await import("@/lib/studio/claudeCreditRecovery.js");
 
@@ -55,6 +55,7 @@ describe("Claude subscriber credits", () => {
     const rev = (await eligibleClaudeCreditKeys([key])).get(key.id);
     await suspendClaudeCredits(key.id, rev, "balance", firstFailure);
     await suspendClaudeCredits(key.id, rev, "balance", firstFailure + 3000);
+    await saveClaudeCreditLink(link);
     expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({
       status: "offline", offlineReason: "balance", retryAt: new Date(due).toISOString() });
     expect(await claimClaudeCreditProbe(due - 1)).toBeNull();
@@ -98,6 +99,7 @@ describe("Claude subscriber credits", () => {
     db.run("UPDATE kv SET value=json_set(value,'$.retryAt',?) WHERE key=?", [new Date(now + LEGACY_CREDIT_RECHECK_MS).toISOString(), key.id]);
     expect(await claimClaudeCreditProbe(now + LEGACY_CREDIT_RECHECK_MS)).toBeNull();
     expect((await claudeCreditDashboard([key, oauth])).links[0].retryAt).toBe(new Date(due).toISOString());
+    await saveClaudeCreditLink({ ...link, action: "unlink" });
     await saveClaudeCreditLink({ ...link, balanceUsd: 2, expiresAt: expiry });
     const afterExpiry = Date.parse(expiry) + CREDIT_RECHECK_MS;
     const claim = await claimClaudeCreditProbe(afterExpiry);
@@ -133,6 +135,21 @@ describe("Claude subscriber credits", () => {
     const response = await route();
     expect(response.headers.get("x-9router-serving-provider")).toBe("anthropic");
     expect(await response.text()).toBe(keys[1].id);
+  });
+  it("honors short capacity limits while peers can serve Fable and promotes cooling keys on full fallback", async () => {
+    await saveClaudeCreditLink(link);
+    const model = "claude-fable-5-2", now = Date.now(), until = now + 120_000;
+    const revision = (await eligibleClaudeCreditKeys([key])).get(key.id);
+    await noteClaudeCreditCapacity(key.id, revision, model, { status: 429, error: "rate limit", resetsAtMs: until }, now);
+    expect((await eligibleClaudeCreditKeys([key], now, { model })).size).toBe(0);
+    expect((await eligibleClaudeCreditKeys([key], until, { model })).size).toBe(1);
+    expect(await claimClaudeCreditProbe(until)).toBeNull();
+    await suspendClaudeCreditCapacity("claude-fable-5-1", new Map(), now + 20);
+    expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({ status: "cooldown", retryAt: null });
+    await suspendClaudeCreditCapacity(model, new Map(), now + 30);
+    expect((await eligibleClaudeCreditKeys([key], until, { model })).size).toBe(0);
+    expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({
+      status: "offline", offlineReason: "capacity", retryAt: new Date(now + CREDIT_RECHECK_MS).toISOString() });
   });
   it("requires a completed low-cost message from the specific key to establish recovery", async () => {
     const message = { model: CREDIT_PROBE.model, role: "assistant", type: "message", stop_reason: "end_turn",

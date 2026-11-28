@@ -68,7 +68,7 @@ export function claudeCreditFailure(result) {
   return null;
 }
 
-export async function routeClaudeCredits(run) {
+export async function routeClaudeCredits(run, onFallback) {
   const outcome = { policy: "claude-api-first", requestId: crypto.randomUUID() };
   const api = await run("anthropic", outcome);
   if (!api.ok && !outcome.canFallback) return api;
@@ -76,6 +76,8 @@ export async function routeClaudeCredits(run) {
   let provider = "anthropic";
   if (!api.ok) {
     await api.body?.cancel();
+    try { await onFallback?.(outcome); }
+    catch { console.warn("[Studio] Could not update Claude API capacity before OAuth fallback"); }
     provider = "claude";
     outcome.fallbackReason = outcome.reason || "api-capacity-unavailable";
     response = await run(provider, outcome);

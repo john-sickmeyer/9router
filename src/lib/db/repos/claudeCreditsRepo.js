@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getAdapter } from "../driver.js";
 import { CREDIT_PROBE, CREDIT_RECHECK_MS, LEGACY_CREDIT_RECHECK_MS } from "../../../../open-sse/config/claudeCredits.js";
+import { checkFallbackError } from "../../../../open-sse/services/accountFallback.js";
 
 const SCOPE = "studioClaudeCredits";
 const fingerprint = key => createHash("sha256").update(key).digest("hex");
@@ -28,6 +29,7 @@ function recordedLimit(link, now) {
 }
 
 function setOffline(link, reason, since) {
+  delete link.capacity;
   link.offlineAt = new Date(since).toISOString();
   link.offlineReason = reason;
   link.retryAt = new Date(since + CREDIT_RECHECK_MS).toISOString();
@@ -70,9 +72,11 @@ export async function claudeCreditDashboard(connections) {
     const account = accounts.find(a => a.id === link.accountId);
     const keyChanged = !keyMatches(link, key);
     const paused = keyChanged || key?.isActive === false || !account || account.isActive === false;
-    normalizeRecovery(link, Date.now());
+    const now = Date.now();
+    normalizeRecovery(link, now);
+    const cooldownUntil = link.capacity?.until > now ? new Date(link.capacity.until).toISOString() : null;
     links.push({ keyId: row.key, accountId: link.accountId, keyChanged,
-      status: paused ? "paused" : link.retryAt ? "offline" : "online",
+      status: paused ? "paused" : link.retryAt ? "offline" : cooldownUntil ? "cooldown" : "online", cooldownUntil,
       remainingUsd: link.estimateRetiredAt || link.balanceUsd == null ? null : Math.max(0, link.balanceUsd - link.spentUsd),
       expiresAt: link.estimateRetiredAt ? null : link.expiresAt, retryAt: link.retryAt,
       offlineAt: link.offlineAt ?? null, offlineReason: link.offlineReason ?? null,
@@ -110,6 +114,14 @@ export async function saveClaudeCreditLink(input) {
     }
     const link = { accountId, keyHash, revision: randomUUID(), balanceUsd: balance,
       expiresAt: expiry && new Date(expiry).toISOString(), spentUsd: 0, unpriced: 0, retryAt: null };
+    const prior = read(db, keyId);
+    if (prior?.keyHash === keyHash && prior.accountId === accountId) {
+      normalizeRecovery(prior, Date.now());
+      // Editing the estimate is independent of proving the credential recovered.
+      Object.assign(link, { offlineAt: prior.offlineAt, offlineReason: prior.offlineReason, retryAt: prior.retryAt,
+        lastProbeAt: prior.lastProbeAt, lastProbeStatus: prior.lastProbeStatus, probeLeaseUntil: prior.probeLeaseUntil,
+        capacity: prior.capacity });
+    }
     normalizeRecovery(link, Date.now());
     write(db, keyId, link);
   });
@@ -120,7 +132,7 @@ export async function hasClaudeCreditLinks() {
   return Boolean(db.get("SELECT 1 FROM kv WHERE scope=? LIMIT 1", [SCOPE]));
 }
 
-export async function eligibleClaudeCreditKeys(connections, now = Date.now(), { includeUnlinked = false } = {}) {
+export async function eligibleClaudeCreditKeys(connections, now = Date.now(), { includeUnlinked = false, model } = {}) {
   const db = await getAdapter();
   const eligible = new Map();
   for (const c of connections) {
@@ -130,6 +142,7 @@ export async function eligibleClaudeCreditKeys(connections, now = Date.now(), { 
       continue;
     }
     if (c.isActive === false || !keyMatches(link, c) || link.retryAt || recordedLimit(link, now) || !activeAccount(db, link)) continue;
+    if (link.capacity?.until > now && (!model || link.capacity.model === model)) continue;
     eligible.set(c.id, link.revision);
   }
   return eligible;
@@ -142,6 +155,32 @@ export async function suspendClaudeCredits(keyId, revision, reason, now = Date.n
     if (!link || link.revision !== revision || link.retryAt) return;
     setOffline(link, reason, now);
     write(db, keyId, link);
+  });
+}
+
+export async function noteClaudeCreditCapacity(keyId, revision, model, result, now = Date.now()) {
+  const db = await getAdapter();
+  db.transaction(() => {
+    const link = read(db, keyId);
+    if (!link || link.revision !== revision || link.retryAt) return;
+    const retry = checkFallbackError(result.status, result.error, link.capacity?.level || 0, "anthropic");
+    link.capacity = { model, since: now, until: result.resetsAtMs > now ? result.resetsAtMs : now + retry.cooldownMs,
+      level: retry.newBackoffLevel ?? 0 };
+    write(db, keyId, link);
+  });
+}
+
+// Only promote observed capacity failures when Fable actually needs OAuth.
+// A key already cooling down from the preceding request also belongs to that set.
+export async function suspendClaudeCreditCapacity(model, attempted = new Map(), now = Date.now()) {
+  const db = await getAdapter();
+  db.transaction(() => {
+    for (const row of db.all("SELECT key,value FROM kv WHERE scope=? AND json_extract(value,'$.capacity.model')=?", [SCOPE, model])) {
+      const link = JSON.parse(row.value);
+      if (link.retryAt || (link.capacity.until <= now && attempted.get(row.key) !== link.revision) || !activeKey(db, row.key, link)) continue;
+      setOffline(link, "capacity", link.capacity.since);
+      write(db, row.key, link);
+    }
   });
 }
 
