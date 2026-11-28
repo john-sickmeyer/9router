@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 
 const offlineReasons = {
-  balance: "provider refused credit", credentials: "credentials refused", model: "model unavailable",
+  balance: "provider refused credit", credentials: "credentials refused",
   capacity: "provider capacity unavailable", "grant-expired": "recorded grant expired",
   "estimate-exhausted": "estimated balance exhausted", "unpriced-usage": "usage could not be priced",
 };
@@ -44,6 +44,7 @@ export default function StudioClaudeCredits({ data, reload }) {
       const key = data.keys.find(k => k.id === link.keyId);
       const status = link.status === "paused" ? "Paused. Check accounts and relink a replaced key."
         : link.status === "offline" ? `Offline (${offlineReasons[link.offlineReason] || "provider unavailable"}). Next check ${new Date(link.retryAt).toLocaleString()}`
+        : link.status === "cooldown" ? `Capacity cooldown until ${new Date(link.cooldownUntil).toLocaleString()}`
         : "Online";
       return <div key={link.keyId} className="flex flex-wrap items-center gap-3 border-t border-border pt-3">
         <strong>{account?.name || "Removed account"}</strong><span>{key?.name || "Removed key"}</span>
