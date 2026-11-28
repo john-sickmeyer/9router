@@ -100,6 +100,7 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
   if (credentials) credentials._clientSessionId = clientSessionId;
 
   const translationOptions = {
+    publicAnthropic: provider === "anthropic",
     preserveCacheControl: targetFormat === FORMATS.OPENAI && !!PROVIDERS[provider]?.quirks?.preserveCacheControl,
     preserveVideoUrl: sourceFormat === FORMATS.OPENAI && targetFormat === FORMATS.OPENAI && isLithosKimiModel(provider, model),
   };
@@ -127,7 +128,7 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
       if (targetFormat !== FORMATS.OPENAI) {
         const fromOpenAI = requestRegistry.get(`${FORMATS.OPENAI}:${targetFormat}`);
         if (fromOpenAI) {
-          result = fromOpenAI(model, result, stream, credentials);
+          result = fromOpenAI(model, result, stream, credentials, translationOptions);
         }
       }
     }

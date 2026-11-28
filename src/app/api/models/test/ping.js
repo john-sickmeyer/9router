@@ -196,6 +196,8 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
     return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 500)}` : ""}`, status: res.status };
   }
 
+  const servingProvider = res.headers.get("x-9router-serving-provider");
+  const route = servingProvider ? { servingProvider, requestId: res.headers.get("x-9router-request-id"), fallbackReason: res.headers.get("x-9router-fallback-reason") } : {};
   const providerStatus = parsed?.status;
   const providerMsg = parsed?.msg || parsed?.message;
   const hasProviderErrorStatus = providerStatus !== undefined
@@ -234,7 +236,7 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
     firstChoice.message?.thinking_content;
   const contentEmpty = !String(firstChoice.message?.content || "").trim();
   if (hasChoices && firstChoice.finish_reason === "length" && contentEmpty && hasReasoning) {
-    return { ok: true, latencyMs, error: null, status: res.status, note: "reasoning-only response (length-limited)" };
+    return { ok: true, ...route, latencyMs, error: null, status: res.status, note: "reasoning-only response (length-limited)" };
   }
 
   if (!hasChoices) {
@@ -246,5 +248,5 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
     };
   }
 
-  return { ok: true, latencyMs, error: null, status: res.status };
+  return { ok: true, ...route, latencyMs, error: null, status: res.status };
 }

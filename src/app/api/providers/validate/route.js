@@ -13,6 +13,7 @@ import {
   isNousApiKeyAccepted,
 } from "open-sse/services/nous.js";
 import { normalizeProviderId } from "@/lib/providerNormalization";
+import { validateAnthropicKey } from "open-sse/services/claudeCredits.js";
 import { validateMoonshotKey } from "open-sse/services/moonshot.js";
 import { validateLithosKey } from "open-sse/services/lithosai.js";
 
@@ -287,21 +288,7 @@ export async function POST(request) {
           break;
 
         case "anthropic":
-          const anthropicRes = await fetch("https://api.anthropic.com/v1/messages", {
-            method: "POST",
-            headers: {
-              "x-api-key": apiKey,
-              "anthropic-version": "2023-06-01",
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              model: "claude-3-haiku-20240307",
-              max_tokens: 1,
-              messages: [{ role: "user", content: "test" }],
-            }),
-          });
-          isValid = anthropicRes.status !== 401;
-          break;
+          return NextResponse.json(await validateAnthropicKey(apiKey));
 
         case "gemini":
           const geminiRes = await fetch(`https://generativelanguage.googleapis.com/v1/models?key=${apiKey}`);

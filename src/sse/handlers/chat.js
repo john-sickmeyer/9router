@@ -5,6 +5,8 @@ import { refreshOpenaiControlCapabilities } from "@/lib/studio/capabilities.js";
 import { OPENAI_POOL_PROVIDER, OPENAI_ELIGIBILITY_RECHECK_MS } from "open-sse/config/openaiPlatform.js";
 import { classifyOpenaiFailure } from "open-sse/services/openaiPlatform.js";
 import { blockOpenaiBilling, releaseBillingRetry } from "@/lib/studio/openaiBilling.js";
+import { routeClaudeCredits, claudeCreditFailure, canUseClaudeCredits } from "open-sse/services/claudeCredits.js";
+import { hasClaudeCreditLinks, suspendClaudeCredits } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { routeOpenaiPool } from "../services/openaiPool.js";
 import { recordControl, isControlDraining } from "@/lib/studio/audit.js";
 
@@ -294,12 +296,21 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         `${provider}/${baseModel}`, clientRawRequest, request, apiKey, requestedModel, outcome),
     });
   }
-  const { provider } = modelInfo;
+  if (!poolOutcome && modelInfo.provider === "claude" &&
+      canUseClaudeCredits(modelStr, clientRawRequest?.headers || {}, body) && await hasClaudeCreditLinks()) {
+    return routeClaudeCredits((member, outcome) => {
+      outcome.member = member;
+      return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, requestedModel, outcome);
+    });
+  }
+  const provider = poolOutcome?.member || modelInfo.provider;
+  const creditAttempt = provider === "anthropic" && poolOutcome?.policy === "claude-api-first";
   let model = modelInfo.model;
   const controlSettings = await getSettings();
   let requestControls;
   try {
-    requestControls = resolveControls(provider, model, body, requestedControls, controlSettings.providerThinking?.[provider]);
+    const controlProvider = creditAttempt ? "claude" : provider;
+    requestControls = resolveControls(controlProvider, model, body, requestedControls, controlSettings.providerThinking?.[controlProvider]);
   } catch (error) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, error.message);
   }
@@ -325,6 +336,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   while (true) {
     if (request?.signal?.aborted) return errorResponse(499, "Request aborted");
     const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, {
+      claudeCreditsOnly: creditAttempt,
       requestedModel: requestedModel || model, requestControls, preferredConnectionId: turnRoute?.preferredConnectionId,
       creditStage: poolOutcome?.stage?.creditStage, speedStage: poolOutcome?.stage?.speedStage,
     });
@@ -370,6 +382,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       return errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable", lastHeaders);
     }
 
+    if (creditAttempt) poolOutcome.canFallback = false;
+
     // Account selection shown in the unified "▶" line (acc:...)
     const refreshedCredentials = await checkAndRefreshToken(provider, credentials);
 
@@ -385,7 +399,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
     // Use shared chatCore
     const chatSettings = await getSettings();
-    const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
+    const providerThinking = (chatSettings.providerThinking || {})[creditAttempt ? "claude" : provider] || null;
     let result;
     try {
     const refreshGuard = provider === "claude" ? { ifUnchanged: { refreshToken: credentials.refreshToken } } : undefined;
@@ -406,6 +420,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
             ...(sessionId ? {sessionId} : {}), effort:requestControls.effort }); }
           catch { log.warn("STUDIO", "Could not persist live Ultrafast evidence"); }
         }
+        if (poolOutcome?.policy) event = { ...event, routePolicy: poolOutcome.policy };
         return recordControl({
         requestId: controlRequestId, connectionId: credentials.connectionId,
         ...(sessionId ? {sessionId} : {}),
@@ -482,6 +497,20 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       return result.response;
     }
 
+    if (creditAttempt) {
+      const reason = claudeCreditFailure(result);
+      poolOutcome.canFallback = Boolean(reason);
+      if (!reason) return result.response;
+      poolOutcome.reason = `api-${reason}`;
+      if (reason === "balance") await suspendClaudeCredits(credentials.connectionId, credentials.claudeCreditRevision);
+      else await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider,
+        reason === "credentials" ? null : model, result.resetsAtMs);
+      excludeConnectionIds.add(credentials.connectionId);
+      await result.response.body?.cancel();
+      lastError = result.error;
+      lastStatus = result.status;
+      continue;
+    }
     const failureKind = provider === "openai" && result.fallbackSafe !== false
       ? classifyOpenaiFailure(result.status, result.upstreamError?.code, result.upstreamError?.type, result.upstreamError?.param)
       : null;
