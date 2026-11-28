@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import StudioUpdateHealth from "@/shared/components/StudioUpdateHealth";
 import StudioUltrafastHealth from "@/shared/components/StudioUltrafastHealth";
 import StudioOpenaiPool from "@/shared/components/StudioOpenaiPool";
+import StudioClaudeCredits from "@/shared/components/StudioClaudeCredits";
 import StudioOpenaiBalances from "@/shared/components/StudioOpenaiBalances";
 
 export default function StudioControls() {
@@ -45,6 +46,7 @@ export default function StudioControls() {
     <StudioUpdateHealth details />
     <StudioOpenaiPool pool={data?.openaiPool} reload={load} />
     <StudioOpenaiBalances pool={data?.openaiPool} reload={load} />
+    <StudioClaudeCredits data={data?.claudeCredits} reload={load} />
     <section className="border border-border rounded-xl p-5 space-y-4">
       <div className="grid md:grid-cols-3 gap-4">
         <label>Model<select className={selectClass} value={model} onChange={e => { const c = choices.find(x => x.id === e.target.value); setModel(c.id); setSpeed("standard"); setEffort(effort === "client" || c.efforts.includes(effort) ? effort : "high"); }}>{choices.map(c => <option key={c.id}>{c.id}</option>)}</select></label>

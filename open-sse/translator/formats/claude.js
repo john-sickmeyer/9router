@@ -179,7 +179,7 @@ function isAdaptiveThinkingUnsupported(model = "") {
 }
 
 function handlesThinkingBlocks(provider) {
-  return provider === "claude" || provider?.startsWith("anthropic-compatible") || provider === "deepseek";
+  return provider === "claude" || provider === "anthropic" || provider?.startsWith("anthropic-compatible") || provider === "deepseek";
 }
 
 function buildThinkingPlaceholder(provider, unsigned = false) {
@@ -503,7 +503,8 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
   // answer 400 "context_management: Extra inputs are not permitted". Same-format
   // claude→claude requests skip body rebuilding in the translator, so the field
   // rides through to every non-Anthropic provider on the Claude transport.
-  const isAnthropicServing = provider === "claude" || provider?.startsWith?.("anthropic-compatible-");
+  const officialAnthropic = provider === "claude" || provider === "anthropic";
+  const isAnthropicServing = officialAnthropic || provider?.startsWith?.("anthropic-compatible-");
   if (!isAnthropicServing) {
     delete body.context_management;
   }
@@ -636,7 +637,7 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
           // Every branch: a block with no visible thinking text goes — the upstream
           // Messages API rejects it outright (400 "each thinking block must contain
           // non-whitespace thinking"), and a valid signature does not save it.
-          const isClaudeNative = provider === "claude";
+          const isClaudeNative = officialAnthropic;
           const kept = [];
           for (const block of msg.content) {
             const isThinking = block.type === CLAUDE_BLOCK.THINKING || block.type === CLAUDE_BLOCK.REDACTED_THINKING;
@@ -675,7 +676,7 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
   if (body.tools && Array.isArray(body.tools)) {
     // Strip built-in tools (e.g. web_search_20250305) and normalize to Anthropic-native shape
     // (drop `type` field, fold `function.{name,description,parameters}`) for non-Anthropic providers
-    if (provider !== "claude") {
+    if (!officialAnthropic) {
       // Provider-specific whitelist of Anthropic tool `type` values that the
       // upstream actually accepts. When the provider declares it
       // (e.g. DeepSeek — only web_search_*), keep only listed types; otherwise
@@ -731,7 +732,7 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
   // endpoints (OpenCode Go, Kimi, DeepSeek, GLM, MiniMax) accept image blocks
   // only as user content and silently drop them inside a tool result. Move a
   // tool's screenshot out of the result and into the same user turn.
-  if (provider !== "claude" && !provider?.startsWith("anthropic-compatible")) {
+  if (!isAnthropicServing) {
     body = hoistToolResultImages(body);
   }
 

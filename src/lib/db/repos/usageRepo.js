@@ -2,6 +2,7 @@ import { EventEmitter } from "events";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { getMeta, setMeta } from "../helpers/metaStore.js";
+import { debitClaudeCredit } from "./claudeCreditsRepo.js";
 import { debitOpenaiCredit } from "./openaiCreditsRepo.js";
 
 function maskApiKey(key) {
@@ -292,6 +293,7 @@ export async function saveRequestUsage(entry) {
       );
 
       debitOpenaiCredit(db, entry);
+      debitClaudeCredit(db, entry);
 
       const dateKey = getLocalDateKey(entry.timestamp);
       const row = db.get(`SELECT data FROM usageDaily WHERE dateKey = ?`, [dateKey]);

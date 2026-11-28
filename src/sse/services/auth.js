@@ -1,4 +1,5 @@
 import { connectionSupportsControls, controlLockKey } from "open-sse/services/studioControls.js";
+import { eligibleClaudeCreditKeys } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { billingUnavailable, claimBillingRetry } from "@/lib/studio/openaiBilling.js";
 import { getProviderConnections, getProviderConnectionById, validateApiKey, updateProviderConnection, getSettings, getProxyPools, getOpenaiCreditBalance } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
@@ -98,6 +99,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         && speedOwner(exact) === options.ultrafastProbeOwner;
       allConnections = exact?.provider === providerId && (exact.isActive !== false || owned) ? [exact] : [];
     } else allConnections = await getProviderConnections({ provider: providerId, isActive: true });
+    const claudeCreditKeys = options.claudeCreditsOnly
+      ? await eligibleClaudeCreditKeys(allConnections) : null;
+    if (claudeCreditKeys) allConnections = allConnections.filter(c => claudeCreditKeys.has(c.id));
     const credit = providerId === "openai" ? await getOpenaiCreditBalance() : null;
     const creditExhausted = c => credit?.exhausted && credit.connectionIds.includes(c.id);
     const connections = allConnections.filter(c => connectionSupportsControls(c, options.requestControls));
@@ -290,6 +294,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         strictProxy: resolvedProxy.strictProxy === true,
       },
       connectionId: connection.id,
+      claudeCreditRevision: claudeCreditKeys?.get(connection.id),
       // Include current status for optimization check
       testStatus: connection.testStatus,
       lastError: connection.lastError,

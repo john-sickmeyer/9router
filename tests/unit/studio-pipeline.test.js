@@ -4,10 +4,15 @@ import * as speedHealth from "@/lib/studio/ultrafastHealth.js";
 import * as quotaReserve from "@/lib/studio/codexQuotaReserve.js";
 import { CODEX_TURN_STATE_HEADER } from "../../open-sse/config/studioControls.js";
 const fx = vi.hoisted(() => ({ accounts: [], sent: [], events: [], failFirst: false, reportedTier: null, usage: null, realCodex: false }));
+vi.mock("@/lib/db/repos/claudeCreditsRepo.js", () => ({
+  hasClaudeCreditLinks: async () => fx.creditLinked,
+  eligibleClaudeCreditKeys: async () => new Map(fx.creditBlocked ? [] : [["grant-key", "revision"]]),
+  suspendClaudeCredits: async () => { fx.creditBlocked = true; },
+}));
 vi.mock("../../open-sse/services/usage/claude.js", () => ({ getClaudeUsage: async () => fx.usage }));
 vi.mock("@/lib/localDb", () => ({
   getSettings: async () => ({ requireApiKey: false, providerThinking: { codex: { mode: "low" } } }),
-  getProviderConnections: async () => fx.accounts,
+  getProviderConnections: async (filter = {}) => fx.accounts.filter(c => !filter.provider || c.provider === filter.provider),
   getProviderConnectionById: async id => fx.accounts.find(c => c.id === id),
   updateProviderConnection: async (id, fields) => Object.assign(fx.accounts.find(c => c.id === id), fields),
   getModelAliases: async () => ({}), getComboByName: async () => null,
@@ -29,6 +34,8 @@ vi.mock("../../open-sse/executors/index.js", async () => {
     const body = isClaude ? args.body : new CodexExecutor().transformRequest(args.model, args.body, true, args.credentials);
     assertOutboundControls(body, args.credentials.studioControls);
     fx.sent.push({ account: args.credentials.connectionId, body: structuredClone(body) });
+    if (fx.creditRefusal && args.credentials.connectionId === "grant-key") return { transformedBody: body,
+      response: Response.json({ error: { type: "invalid_request_error", message: "Your credit balance is too low" } }, { status: 400 }) };
     if (fx.failFirst && fx.sent.length === 1) return { transformedBody: body, response: Response.json({ error: { message: "Rate limit reached" } }, { status: 429 }) };
     if (isClaude) return { transformedBody: body, response: Response.json({ id: "test", type: "message", role: "assistant", model: args.model,
       content: [{ type: "text", text: "OK" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }) };
@@ -39,7 +46,7 @@ vi.mock("../../open-sse/executors/index.js", async () => {
 const { handleChat } = await import("../../src/sse/handlers/chat.js");
 beforeEach(() => {
   fx.sent = []; fx.events = []; fx.failFirst = false; fx.reportedTier = null; fx.usage = null;
-  fx.realCodex = false;
+  fx.realCodex = false; fx.creditLinked = false; fx.creditRefusal = false; fx.creditBlocked = false;
   fx.accounts = ["one", "two"].map(id => ({ id, provider: "codex", isActive: true, accessToken: "fixture" }));
 });
 
@@ -175,6 +182,29 @@ describe("Ultrafast admission through the Studio route", () => {
   });
 });
 describe("Studio client-to-provider pipeline", () => {
+  it("uses the paired promotional key first and retains the same model and effort on billing fallback", async () => {
+    fx.creditLinked = true;
+    fx.accounts = [
+      { id: "unrelated", provider: "anthropic", isActive: true, apiKey: "other-fixture" },
+      { id: "grant-key", provider: "anthropic", isActive: true, apiKey: "credit-fixture" },
+      { id: "subscriber", provider: "claude", isActive: true, accessToken: "oauth-fixture" },
+    ];
+    const send = () => handleChat(new Request("http://localhost/v1/messages", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({
+        model: "cc/claude-opus-5-5@standard(high)", stream: false, messages: [{ role: "user", content: "Hi" }], max_tokens: 12,
+      }) }));
+    const first = await send();
+    expect(first.headers.get("x-9router-serving-provider")).toBe("anthropic");
+    expect(await first.text()).toContain("OK");
+    fx.creditRefusal = true;
+    const fallback = await send();
+    expect(fallback.headers.get("x-9router-serving-provider")).toBe("claude");
+    expect(fallback.headers.get("x-9router-fallback-reason")).toBe("api-balance");
+    expect(await fallback.text()).toContain("OK");
+    await (await send()).text();
+    expect(fx.sent.map(r => r.account)).toEqual(["grant-key", "grant-key", "subscriber", "subscriber"]);
+    for (const r of fx.sent) expect(r.body).toMatchObject({ model: "claude-opus-5-5", output_config: { effort: "high" } });
+  });
   it("rotates Claude after weekly exhaustion and skips it on subsequent requests", async () => {
     fx.accounts = ["one", "two"].map(id => ({ id, provider: "claude", isActive: true, accessToken: "fixture" }));
     fx.usage = { quotas: { "weekly (7d)": { remainingPercentage: 0, resetAt: "2099-01-01T00:00:00.000Z" } } };
