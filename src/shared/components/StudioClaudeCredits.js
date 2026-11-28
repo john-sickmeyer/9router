@@ -3,6 +3,12 @@
 import { useState } from "react";
 import Link from "next/link";
 
+const offlineReasons = {
+  balance: "provider refused credit", credentials: "credentials refused", model: "model unavailable",
+  capacity: "provider capacity unavailable", "grant-expired": "recorded grant expired",
+  "estimate-exhausted": "estimated balance exhausted", "unpriced-usage": "usage could not be priced",
+};
+
 export default function StudioClaudeCredits({ data, reload }) {
   const [accountId, setAccount] = useState("");
   const [keyId, setKey] = useState("");
@@ -36,15 +42,13 @@ export default function StudioClaudeCredits({ data, reload }) {
     {data.links.map(link => {
       const account = data.accounts.find(a => a.id === link.accountId);
       const key = data.keys.find(k => k.id === link.keyId);
-      const paused = !account?.active || !key?.active || link.keyChanged;
-      const status = paused ? "Paused. Check accounts and relink a replaced key."
-        : link.expiresAt && Date.parse(link.expiresAt) <= Date.now() ? "Recorded grant expired"
-        : link.remainingUsd === 0 ? "Recorded balance exhausted"
-        : link.remainingUsd !== null && link.unpriced ? "Update balance after unpriced usage"
-        : Date.parse(link.retryAt) > Date.now() ? `Billing retry after ${new Date(link.retryAt).toLocaleString()}` : "Eligible";
+      const status = link.status === "paused" ? "Paused. Check accounts and relink a replaced key."
+        : link.status === "offline" ? `Offline (${offlineReasons[link.offlineReason] || "provider unavailable"}). Next check ${new Date(link.retryAt).toLocaleString()}`
+        : "Online";
       return <div key={link.keyId} className="flex flex-wrap items-center gap-3 border-t border-border pt-3">
         <strong>{account?.name || "Removed account"}</strong><span>{key?.name || "Removed key"}</span>
         <span>{status}</span><span>{link.remainingUsd === null ? "Provider-enforced balance" : `Estimated $${link.remainingUsd.toFixed(2)} left`}</span>
+        {link.lastProbeAt && <span>Last check {new Date(link.lastProbeAt).toLocaleString()} ({link.lastProbeStatus ? `HTTP ${link.lastProbeStatus}` : "no response"})</span>}
         {link.expiresAt && <span>Expires {new Date(link.expiresAt).toLocaleString()}</span>}
         <button disabled={busy} className="underline" onClick={() => save({ action: "unlink", keyId: link.keyId })}>Unlink</button>
       </div>;
@@ -60,7 +64,7 @@ export default function StudioClaudeCredits({ data, reload }) {
       </div>
       <label className="block"><input type="checkbox" checked={confirmed} required onChange={e => setConfirmed(e.target.checked)} /> This key belongs to the selected account’s Console organization. It has only promotional credits, with auto-reload off and no invoiced billing.</label>
       <details><summary>Track the remaining grant in Studio (optional)</summary>
-        <p className="text-sm text-text-muted my-2">Enter the remaining amount and expiry from Claude Console. Studio subtracts usage it observes and pauses the key at zero or expiry. Enter a new balance after renewal. With both fields blank, Anthropic enforces the balance and Studio retries a refused key every six hours.</p>
+        <p className="text-sm text-text-muted my-2">Studio subtracts observed usage from a recorded grant. An unavailable key gets a small Haiku inference check after seven days and every seven days while offline. A successful check restores Fable routing. An exhausted or expired estimate stays unknown until you enter a new amount.</p>
         <div className="grid gap-3 md:grid-cols-2">
           <label>Remaining USD<input className={field} type="number" step="0.01" min="0" required={Boolean(expiry)} value={balance} onChange={e => setBalance(e.target.value)} /></label>
           <label>Expiry in local time<input className={field} type="datetime-local" required={balance !== ""} value={expiry} onChange={e => setExpiry(e.target.value)} /></label>

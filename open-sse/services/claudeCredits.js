@@ -1,4 +1,4 @@
-import { ANTHROPIC_MODELS_URL, CLAUDE_AGENT_SDK_UA, FABLE_MODEL_ID } from "../config/claudeCredits.js";
+import { ANTHROPIC_MODELS_URL, ANTHROPIC_MESSAGES_URL, CLAUDE_AGENT_SDK_UA, CREDIT_PROBE, FABLE_MODEL_ID } from "../config/claudeCredits.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
 import { splitControlModel } from "./studioControls.js";
 import { detectClientTool } from "../utils/clientDetector.js";
@@ -14,6 +14,30 @@ export async function validateAnthropicKey(key, fetcher = fetch) {
     return { valid: true, error: null };
   } catch {
     return { valid: false, error: "Could not retrieve the Anthropic model list." };
+  }
+}
+
+// Model discovery succeeds even when an organization has run out of credit.
+// Keep this internal health request pinned to the key that failed.
+export async function probeClaudeCreditKey(apiKey, fetcher = fetch) {
+  try {
+    const response = await fetcher(ANTHROPIC_MESSAGES_URL, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(CREDIT_PROBE.timeoutMs),
+      headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": ANTHROPIC_API_VERSION },
+      body: JSON.stringify({ model: CREDIT_PROBE.model, max_tokens: CREDIT_PROBE.maxTokens,
+        thinking: { type: "disabled" }, stream: false, messages: [{ role: "user", content: "Reply OK." }] }),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return { ok: false, status: response.status };
+    }
+    const message = await response.json();
+    const ok = message.type === "message" && message.role === "assistant" && message.model === CREDIT_PROBE.model
+      && ["end_turn", "max_tokens"].includes(message.stop_reason)
+      && message.content?.some(block => block.type === "text" && block.text?.trim());
+    return { ok: Boolean(ok), status: response.status, usage: message.usage };
+  } catch {
+    return { ok: false, status: null };
   }
 }
 
@@ -36,7 +60,8 @@ export function canUseClaudeCredits(modelName, resolvedModel, headers, body) {
 export function claudeCreditFailure(result) {
   if (result.fallbackSafe === false || !result.upstreamError) return null;
   const { status, error, upstreamError } = result;
-  if ([400, 402, 403].includes(status) && /credit balance is too low|credit balance too low/i.test(error)) return "balance";
+  if ([400, 402, 403].includes(status) && (upstreamError.type === "billing_error" ||
+      /credit balance (?:is )?too low|insufficient (?:prepaid )?credits|out of (?:api )?credits/i.test(error))) return "balance";
   if ([401, 403].includes(status)) return "credentials";
   if (status === 404 && upstreamError.type === "not_found_error") return "model";
   if ([429, 503, 529].includes(status)) return "capacity";

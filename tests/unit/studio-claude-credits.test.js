@@ -1,12 +1,14 @@
 import { beforeEach, afterAll, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { canUseClaudeCredits, claudeCreditFailure, routeClaudeCredits, validateAnthropicKey } from "../../open-sse/services/claudeCredits.js";
-import { CREDIT_RECHECK_MS } from "../../open-sse/config/claudeCredits.js";
+import { canUseClaudeCredits, claudeCreditFailure, probeClaudeCreditKey, routeClaudeCredits, validateAnthropicKey } from "../../open-sse/services/claudeCredits.js";
+import { CREDIT_PROBE, CREDIT_RECHECK_MS, LEGACY_CREDIT_RECHECK_MS } from "../../open-sse/config/claudeCredits.js";
 
 const { state } = vi.hoisted(() => ({ state: {} }));
 vi.mock("@/lib/db/driver.js", () => ({ getAdapter: async () => state.adapter }));
-const { saveClaudeCreditLink, eligibleClaudeCreditKeys, suspendClaudeCredits, debitClaudeCredit, claudeCreditDashboard } =
+const { saveClaudeCreditLink, eligibleClaudeCreditKeys, suspendClaudeCredits, debitClaudeCredit, claudeCreditDashboard,
+  claimClaudeCreditProbe, finishClaudeCreditProbe } =
   await import("@/lib/db/repos/claudeCreditsRepo.js");
+const { runClaudeCreditRecovery } = await import("@/lib/studio/claudeCreditRecovery.js");
 
 const key = { id: "api", provider: "anthropic", authType: "apikey", apiKey: "synthetic-key" };
 const oauth = { id: "oauth", provider: "claude", authType: "oauth" };
@@ -18,7 +20,7 @@ const db = state.adapter = {
   run: (sql, args) => memory.prepare(sql).run(...args),
   get: (sql, args) => memory.prepare(sql).get(...args),
   all: (sql, args) => memory.prepare(sql).all(...args),
-  transaction(fn) { memory.exec("BEGIN"); try { fn(); memory.exec("COMMIT"); } catch (error) { memory.exec("ROLLBACK"); throw error; } },
+  transaction(fn) { memory.exec("BEGIN"); try { const result = fn(); memory.exec("COMMIT"); return result; } catch (error) { memory.exec("ROLLBACK"); throw error; } },
 };
 beforeEach(() => {
   memory.exec("DELETE FROM kv; DELETE FROM providerConnections;");
@@ -46,17 +48,104 @@ describe("Claude subscriber credits", () => {
     expect((await eligibleClaudeCreditKeys([key])).size).toBe(0);
     expect((await claudeCreditDashboard([oauth, key])).links[0].remainingUsd).toBe(0);
   });
-  it("rechecks a provider-enforced balance without reopening a replaced link", async () => {
+  it("keeps each key offline until a due inference succeeds, and schedules failures for another full week", async () => {
+    const firstFailure = Date.now(), due = firstFailure + CREDIT_RECHECK_MS;
+    expect(CREDIT_RECHECK_MS).toBe(168 * 60 * 60 * 1000);
     await saveClaudeCreditLink(link);
     const rev = (await eligibleClaudeCreditKeys([key])).get(key.id);
-    await suspendClaudeCredits(key.id, rev);
-    expect((await eligibleClaudeCreditKeys([key])).size).toBe(0);
-    expect((await eligibleClaudeCreditKeys([key], Date.now()+CREDIT_RECHECK_MS+1)).size).toBe(1);
+    await suspendClaudeCredits(key.id, rev, "balance", firstFailure);
+    await suspendClaudeCredits(key.id, rev, "balance", firstFailure + 3000);
+    expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({
+      status: "offline", offlineReason: "balance", retryAt: new Date(due).toISOString() });
+    expect(await claimClaudeCreditProbe(due - 1)).toBeNull();
+    expect((await eligibleClaudeCreditKeys([key], due + 1)).size).toBe(0);
+    expect((await eligibleClaudeCreditKeys([key, { ...key, id: "unlinked" }], due, { includeUnlinked: true })).has(key.id)).toBe(false);
+    const claim = await claimClaudeCreditProbe(due);
+    expect(claim.apiKey).toBe(key.apiKey);
+    expect(await claimClaudeCreditProbe(due + 1)).toBeNull();
+    await finishClaudeCreditProbe(claim, { ok: false, status: 402 }, due + 100);
+    const secondDue = due + 100 + CREDIT_RECHECK_MS;
+    expect(await claimClaudeCreditProbe(secondDue - 1)).toBeNull();
+    const recovered = await claimClaudeCreditProbe(secondDue);
+    expect(await finishClaudeCreditProbe(recovered, { ok: true, status: 200 }, secondDue)).toBe(true);
+    await suspendClaudeCredits(key.id, rev, "balance", secondDue + 1);
+    expect((await eligibleClaudeCreditKeys([key], secondDue + 1)).size).toBe(1);
+    expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({ status: "online", retryAt: null, lastProbeStatus: 200 });
+  });
+  it("honors deactivation, key replacement, unlink and stale probe leases", async () => {
     await saveClaudeCreditLink(link);
-    await suspendClaudeCredits(key.id, rev);
-    expect((await eligibleClaudeCreditKeys([key])).size).toBe(1);
+    const now = Date.now(), due = now + CREDIT_RECHECK_MS;
+    const rev = (await eligibleClaudeCreditKeys([key])).get(key.id);
+    await suspendClaudeCredits(key.id, rev, "credentials", now);
+    db.run("UPDATE providerConnections SET isActive=0 WHERE id=?", [oauth.id]);
+    expect(await claimClaudeCreditProbe(due)).toBeNull();
+    db.run("UPDATE providerConnections SET isActive=1 WHERE id=?", [oauth.id]);
+    const interrupted = await claimClaudeCreditProbe(due);
+    const retry = await claimClaudeCreditProbe(due + CREDIT_PROBE.leaseMs);
+    expect(await finishClaudeCreditProbe(interrupted, { ok: true, status: 200 })).toBe(false);
+    db.run("UPDATE providerConnections SET data=? WHERE id=?", [JSON.stringify({ apiKey: "new-key" }), key.id]);
+    expect(await finishClaudeCreditProbe(retry, { ok: true, status: 200 })).toBe(false);
+    expect(await claimClaudeCreditProbe(due + 2 * CREDIT_PROBE.leaseMs)).toBeNull();
+    db.run("UPDATE providerConnections SET data=? WHERE id=?", [JSON.stringify(key), key.id]);
+    await saveClaudeCreditLink(link);
+    expect(await finishClaudeCreditProbe(retry, { ok: false, status: 403 })).toBe(false);
     await saveClaudeCreditLink({ ...link, action: "unlink" });
-    expect((await eligibleClaudeCreditKeys([key])).size).toBe(0);
+    expect(await claimClaudeCreditProbe(due + 3 * CREDIT_PROBE.leaseMs)).toBeNull();
+  });
+  it("converts legacy six-hour timers and restores expired estimates without inventing a new balance", async () => {
+    const now = Date.now(), due = now + CREDIT_RECHECK_MS;
+    await saveClaudeCreditLink(link);
+    db.run("UPDATE kv SET value=json_set(value,'$.retryAt',?) WHERE key=?", [new Date(now + LEGACY_CREDIT_RECHECK_MS).toISOString(), key.id]);
+    expect(await claimClaudeCreditProbe(now + LEGACY_CREDIT_RECHECK_MS)).toBeNull();
+    expect((await claudeCreditDashboard([key, oauth])).links[0].retryAt).toBe(new Date(due).toISOString());
+    await saveClaudeCreditLink({ ...link, balanceUsd: 2, expiresAt: expiry });
+    const afterExpiry = Date.parse(expiry) + CREDIT_RECHECK_MS;
+    const claim = await claimClaudeCreditProbe(afterExpiry);
+    await finishClaudeCreditProbe(claim, { ok: true, status: 200 }, afterExpiry);
+    expect((await eligibleClaudeCreditKeys([key], afterExpiry)).size).toBe(1);
+    expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({ status: "online", remainingUsd: null, expiresAt: null });
+  });
+  it("tries every due key independently and immediately prefers the one that recovered over OAuth", async () => {
+    const keys = [key, { ...key, id: "api2", apiKey: "second-key" }];
+    const secondAccount = { ...oauth, id: "oauth2" };
+    for (const c of [keys[1], secondAccount]) db.run("INSERT INTO providerConnections VALUES(?,?,?,?,?)",
+      [c.id, c.provider, c.authType, 1, JSON.stringify(c)]);
+    await saveClaudeCreditLink(link);
+    await saveClaudeCreditLink({ ...link, accountId: secondAccount.id, keyId: keys[1].id });
+    const now = Date.now(), due = now + CREDIT_RECHECK_MS;
+    for (const [id, revision] of await eligibleClaudeCreditKeys(keys)) await suspendClaudeCredits(id, revision, "balance", now);
+    const route = () => routeClaudeCredits(async (provider, outcome) => {
+      if (provider === "claude") return new Response("subscription");
+      const eligible = await eligibleClaudeCreditKeys(keys, due);
+      if (eligible.size) return new Response([...eligible.keys()][0]);
+      outcome.canFallback = true;
+      return new Response(null, { status: 503 });
+    });
+    expect(await (await route()).text()).toBe("subscription");
+    const probe = vi.fn(async claim => ({ ok: claim.keyId === keys[1].id, status: claim.keyId === keys[1].id ? 200 : 402 }));
+    const tick = at => runClaudeCreditRecovery({ claimNext: () => claimClaudeCreditProbe(at), probe,
+      finish: (claim, result) => finishClaudeCreditProbe(claim, result, at), draining: () => false });
+    await tick(due - 1);
+    expect(probe).not.toHaveBeenCalled();
+    await tick(due);
+    await tick(due + 1);
+    expect(probe.mock.calls.map(([c]) => c.apiKey)).toEqual(keys.map(k => k.apiKey));
+    const response = await route();
+    expect(response.headers.get("x-9router-serving-provider")).toBe("anthropic");
+    expect(await response.text()).toBe(keys[1].id);
+  });
+  it("requires a completed low-cost message from the specific key to establish recovery", async () => {
+    const message = { model: CREDIT_PROBE.model, role: "assistant", type: "message", stop_reason: "end_turn",
+      content: [{ type: "text", text: "OK" }], usage: { input_tokens: 4, output_tokens: 1 } };
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockResolvedValueOnce(Response.json(message)).mockRejectedValueOnce(new Error("timeout"));
+    expect((await probeClaudeCreditKey(key.apiKey, fetcher)).ok).toBe(false);
+    expect(await probeClaudeCreditKey(key.apiKey, fetcher)).toMatchObject({ ok: true, status: 200, usage: message.usage });
+    expect((await probeClaudeCreditKey(key.apiKey, fetcher)).ok).toBe(false);
+    const [url, request] = fetcher.mock.calls[0];
+    expect(url).toBe("https://api.anthropic.com/v1/messages");
+    expect(request.headers["x-api-key"]).toBe(key.apiKey);
+    expect(JSON.parse(request.body)).toMatchObject({ model: "claude-haiku-5-5", max_tokens: 8, thinking: { type: "disabled" }, stream: false });
   });
   it("uses only authenticated model discovery to validate a key", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ data: [] })).mockResolvedValueOnce(new Response(null,{status:429}));

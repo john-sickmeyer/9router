@@ -506,14 +506,12 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       return result.response;
     }
 
-    if (creditAttempt) {
+    if (creditAttempt || (provider === "anthropic" && credentials.claudeCreditRevision)) {
       const reason = claudeCreditFailure(result);
-      poolOutcome.canFallback = Boolean(reason);
+      if (creditAttempt) poolOutcome.canFallback = Boolean(reason);
       if (!reason) return result.response;
-      poolOutcome.reason = `api-${reason}`;
-      if (reason === "balance") await suspendClaudeCredits(credentials.connectionId, credentials.claudeCreditRevision);
-      else await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider,
-        reason === "credentials" ? null : model, result.resetsAtMs);
+      if (creditAttempt) poolOutcome.reason = `api-${reason}`;
+      await suspendClaudeCredits(credentials.connectionId, credentials.claudeCreditRevision, reason);
       excludeConnectionIds.add(credentials.connectionId);
       await result.response.body?.cancel();
       lastError = result.error;

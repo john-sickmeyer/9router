@@ -104,8 +104,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         && speedOwner(exact) === options.ultrafastProbeOwner;
       allConnections = exact?.provider === providerId && (exact.isActive !== false || owned) ? [exact] : [];
     } else allConnections = await getProviderConnections({ provider: providerId, isActive: true });
-    const claudeCreditKeys = options.claudeCreditsOnly
-      ? await eligibleClaudeCreditKeys(allConnections) : null;
+    const checkClaudeCredits = options.claudeCreditsOnly || (providerId === "anthropic" && isStudioCuratedCatalogEnabled());
+    const claudeCreditKeys = checkClaudeCredits
+      ? await eligibleClaudeCreditKeys(allConnections, Date.now(), { includeUnlinked: !options.claudeCreditsOnly }) : null;
     if (claudeCreditKeys) allConnections = allConnections.filter(c => claudeCreditKeys.has(c.id));
     const credit = providerId === "openai" ? await getOpenaiCreditBalance() : null;
     // Grant credits first. A depleted account continues only when the operator
