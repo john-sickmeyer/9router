@@ -1,4 +1,6 @@
 import { connectionSupportsControls, controlLockKey } from "open-sse/services/studioControls.js";
+import { isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
+import { isFableCreditModel } from "open-sse/services/claudeCredits.js";
 import { eligibleClaudeCreditKeys } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { billingUnavailable, claimBillingRetry } from "@/lib/studio/openaiBilling.js";
 import { getProviderConnections, getProviderConnectionById, validateApiKey, updateProviderConnection, getSettings, getProxyPools, getOpenaiCreditBalance } from "@/lib/localDb";
@@ -33,6 +35,8 @@ function githubMonthlyResetMs(status, errorText, provider) {
  * @param {string|null} model - Model name for per-model rate limit filtering
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
+  // Also cover model callers outside the chat handler, such as the combo judge.
+  if (isStudioCuratedCatalogEnabled() && resolveProviderId(provider) === "anthropic" && !isFableCreditModel(model)) return null;
   // Normalize to Set for consistent handling
   const excludeSet = excludeConnectionIds instanceof Set
     ? excludeConnectionIds

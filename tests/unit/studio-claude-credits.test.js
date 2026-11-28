@@ -66,11 +66,21 @@ describe("Claude subscriber credits", () => {
     expect(fetcher.mock.calls[0][1].headers["x-api-key"]).toBe(key.apiKey);
   });
   it("preserves Claude Code, explicit OAuth routes and organization-bound files", () => {
-    expect(canUseClaudeCredits("cc/claude-opus-5-5", {}, {})).toBe(true);
-    expect(canUseClaudeCredits("claude-opus-5-5", {}, {})).toBe(true);
-    expect(canUseClaudeCredits("claude/claude-opus-5-5", {}, {})).toBe(false);
-    expect(canUseClaudeCredits("cc/claude-opus-5-5", {"user-agent":"claude-cli"}, {})).toBe(false);
-    expect(canUseClaudeCredits("cc/claude-opus-5-5", {}, { messages: [{content:[{source:{file_id:"file"}}]}] })).toBe(false);
+    const fable = "claude-fable-5-2";
+    const allowed = (name, headers = {}, body = {}, resolved = fable) => canUseClaudeCredits(name, resolved, headers, body);
+    expect(allowed(fable)).toBe(true);
+    expect(allowed("cc/" + fable, {}, {}, fable + "(high)")).toBe(true);
+    expect(allowed("claude/" + fable)).toBe(false);
+    for (const model of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "unknown", "claude-fable-5-2/opus"]) {
+      expect(allowed("cc/" + fable, {}, {}, model)).toBe(false);
+    }
+    for (const runtime of ["sdk-ts", "sdk-py"]) {
+      expect(allowed(fable, { "user-agent": `claude-cli/2.1.327 (external, ${runtime}, agent-sdk/0.2.0)`, "x-app": "cli" })).toBe(true);
+    }
+    for (const ua of ["claude-cli", "claude-cli/2.1.327 (external, cli)", "claude-cli/2.1.327 (external, sdk-cli)"]) {
+      expect(allowed(fable, { "user-agent": ua })).toBe(false);
+    }
+    expect(allowed(fable, {}, { messages: [{ content: [{ source: { file_id: "file" } }] }] })).toBe(false);
   });
   it("falls back only for identified pre-response failures and reports the serving provider", async () => {
     expect(claudeCreditFailure({ status:400, upstreamError:{}, error:"Your credit balance is too low" })).toBe("balance");

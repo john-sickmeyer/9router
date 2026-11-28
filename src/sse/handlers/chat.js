@@ -5,7 +5,8 @@ import { refreshOpenaiControlCapabilities } from "@/lib/studio/capabilities.js";
 import { OPENAI_POOL_PROVIDER, OPENAI_ELIGIBILITY_RECHECK_MS } from "open-sse/config/openaiPlatform.js";
 import { classifyOpenaiFailure } from "open-sse/services/openaiPlatform.js";
 import { blockOpenaiBilling, releaseBillingRetry } from "@/lib/studio/openaiBilling.js";
-import { routeClaudeCredits, claudeCreditFailure, canUseClaudeCredits } from "open-sse/services/claudeCredits.js";
+import { isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
+import { routeClaudeCredits, claudeCreditFailure, canUseClaudeCredits, isFableCreditModel } from "open-sse/services/claudeCredits.js";
 import { hasClaudeCreditLinks, suspendClaudeCredits } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { routeOpenaiPool } from "../services/openaiPool.js";
 import { recordControl, isControlDraining } from "@/lib/studio/audit.js";
@@ -296,14 +297,22 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         `${provider}/${baseModel}`, clientRawRequest, request, apiKey, requestedModel, outcome),
     });
   }
-  if (!poolOutcome && modelInfo.provider === "claude" &&
-      canUseClaudeCredits(modelStr, clientRawRequest?.headers || {}, body) && await hasClaudeCreditLinks()) {
+  // Bare Claude model IDs can resolve to the public API through prefix inference.
+  // On Studio, put them through the same subscription and credit policy as cc/.
+  const bareClaude = !modelStr.includes("/") && modelStr.startsWith("claude-");
+  const modelProvider = isStudioCuratedCatalogEnabled() && modelInfo.provider === "anthropic" && bareClaude
+    ? "claude" : modelInfo.provider;
+  if (isStudioCuratedCatalogEnabled() && modelProvider === "anthropic" && !isFableCreditModel(modelInfo.model)) {
+    return errorResponse(HTTP_STATUS.BAD_REQUEST, "Studio reserves the Anthropic API for Fable. Select a Claude subscription model using cc/.");
+  }
+  if (!poolOutcome && modelProvider === "claude" &&
+      canUseClaudeCredits(modelStr, modelInfo.model, clientRawRequest?.headers || {}, body) && await hasClaudeCreditLinks()) {
     return routeClaudeCredits((member, outcome) => {
       outcome.member = member;
       return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, requestedModel, outcome);
     });
   }
-  const provider = poolOutcome?.member || modelInfo.provider;
+  const provider = poolOutcome?.member || modelProvider;
   const creditAttempt = provider === "anthropic" && poolOutcome?.policy === "claude-api-first";
   let model = modelInfo.model;
   const controlSettings = await getSettings();

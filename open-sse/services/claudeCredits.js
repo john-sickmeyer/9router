@@ -1,5 +1,6 @@
-import { ANTHROPIC_MODELS_URL } from "../config/claudeCredits.js";
+import { ANTHROPIC_MODELS_URL, CLAUDE_AGENT_SDK_UA, FABLE_MODEL_ID } from "../config/claudeCredits.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
+import { splitControlModel } from "./studioControls.js";
 import { detectClientTool } from "../utils/clientDetector.js";
 
 export async function validateAnthropicKey(key, fetcher = fetch) {
@@ -16,11 +17,16 @@ export async function validateAnthropicKey(key, fetcher = fetch) {
   }
 }
 
-export function canUseClaudeCredits(modelName, headers, body) {
+export function isFableCreditModel(resolvedModel) {
+  return FABLE_MODEL_ID.test(splitControlModel(resolvedModel).model);
+}
+
+export function canUseClaudeCredits(modelName, resolvedModel, headers, body) {
+  if (!isFableCreditModel(resolvedModel)) return false;
   // Studio's canonical picker and cc/ aliases can use the pool. Explicit
   // claude/ remains the OAuth diagnostic. Preserve org-scoped conversation state.
   if (!(modelName.startsWith("claude-") || modelName.startsWith("cc/"))) return false;
-  if (detectClientTool(headers, body) === "claude") return false;
+  if (detectClientTool(headers, body) === "claude" && !CLAUDE_AGENT_SDK_UA.test(headers["user-agent"] || "")) return false;
   if (body.container || body.previous_response_id || body.conversation) return false;
   const hasFile = value => value && typeof value === "object" &&
     (typeof value.file_id === "string" || Object.values(value).some(hasFile));

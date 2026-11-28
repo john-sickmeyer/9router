@@ -225,6 +225,12 @@ export class DefaultExecutor extends BaseExecutor {
     // gateways that would choke on unknown beta flags are left untouched.
     const isClaudeModel = typeof model === "string" && /^claude-/.test(model);
     const clientBeta = credentials?.rawHeaders?.["anthropic-beta"];
+    if (this.provider === "anthropic") {
+      // Preserve the real caller identity so Anthropic can distinguish SDK and CLI billing.
+      for (const name of ["user-agent", "x-app"]) {
+        if (credentials?.rawHeaders?.[name]) headers[name] = credentials.rawHeaders[name];
+      }
+    }
     if (model && (this.provider === "claude"
       || (this.provider?.startsWith?.("anthropic-compatible-") && isClaudeModel))) {
       headers["Anthropic-Beta"] = mergeAnthropicBeta(selectAnthropicBeta(model, body), clientBeta);
