@@ -1,4 +1,5 @@
 import { applyControls } from "../services/studioControls.js";
+import { isFableCreditModel } from "../services/claudeCredits.js";
 import { CODEX_TURN_STATE_HEADER } from "../config/studioControls.js";
 import { observeControlResponse } from "../services/controlResponse.js";
 import { preflightOpenaiStream } from "../services/openaiPlatform.js";
@@ -137,12 +138,20 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const thinkingError = validateThinkingIntent(provider, model, body);
   if (thinkingError) return createErrorResult(HTTP_STATUS.BAD_REQUEST, thinkingError);
 
+  const clientTool = detectClientTool(clientRawRequest?.headers || {}, body);
+  // Fable signs its reasoning against the system, tools and preceding messages.
+  // Let Anthropic validate opaque blocks, including ones with no displayed text.
+  // Keep the prefix stable from the first request, before any signed blocks exist.
+  const preserveFableHistory = sourceFormat === FORMATS.CLAUDE && targetFormat === FORMATS.CLAUDE
+    && isFableCreditModel(upstreamModel)
+    && (provider === "anthropic" || (provider === "claude" && clientTool === "claude"));
+
   // Verified mode must not inherit a lossy transform before or after verification.
   if (headroomVerifiedLossless) {
     rtkEnabled = cavemanEnabled = ponytailEnabled = customPromptEnabled = pxpipeEnabled = false;
   }
   // Per-request opt-out: client can bypass all token savers via header
-  const tokenSaverEnabled = clientRawRequest?.headers?.[TOKEN_SAVER_HEADER]?.toLowerCase() !== "off";
+  const tokenSaverEnabled = !preserveFableHistory && clientRawRequest?.headers?.[TOKEN_SAVER_HEADER]?.toLowerCase() !== "off";
 
   // Cursor's translator rewrites tool_result into user text, so RTK must run on
   // the source body before translation. Every other pair translates the tool
@@ -168,8 +177,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // DeepSeek-TUI: interactive TUI panel sends stream:true and needs SSE.
   // Non-interactive mode (-p flag) sends without stream and can't parse SSE.
   // Only force non-streaming when client didn't explicitly request it.
-  const detectedTool = detectClientTool(clientRawRequest?.headers || {}, body);
-  if (detectedTool === "deepseek-tui" && body.stream !== true) stream = false;
+  if (clientTool === "deepseek-tui" && body.stream !== true) stream = false;
 
   // Check client Accept header preference for non-streaming requests
   // This fixes AI SDK compatibility where clients send Accept: application/json
@@ -187,8 +195,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Native passthrough: CLI tool and provider are the same ecosystem
   // Skip all translation/normalization — only model and Bearer are swapped
-  const clientTool = detectClientTool(clientRawRequest?.headers || {}, body);
-  const passthrough = isNativePassthrough(clientTool, provider)
+  const passthrough = preserveFableHistory || isNativePassthrough(clientTool, provider)
     || (["openai", "codex"].includes(provider) && sourceFormat === FORMATS.OPENAI_RESPONSES && targetFormat === FORMATS.OPENAI_RESPONSES);
 
   // Expose raw client headers to translators/executors for session-id resolution
@@ -219,7 +226,11 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   let customToolNames;
   if (passthrough) {
     log?.debug?.("PASSTHROUGH", `${clientTool} → ${provider} | native lossless`);
-    translatedBody = { ...body, model: stripThinkingSuffix(upstreamModel) };
+    // Cache anchoring below mutates nested objects. Retain the caller's original
+    // history for a retry or pre-stream fallback to a different connection.
+    translatedBody = preserveFableHistory ? structuredClone(body) : { ...body };
+    translatedBody.model = stripThinkingSuffix(upstreamModel);
+    if (preserveFableHistory) translatedBody.stream = stream;
     if (provider === "codex") {
       const suffixThinking = {};
       applyThinking(sourceFormat, upstreamModel, suffixThinking, provider);
@@ -233,7 +244,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       }
     }
     // Normalize newer Cowork/CC beta shapes (adaptive thinking, mid-conversation system) the API rejects
-    if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, translatedBody.model);
+    if (clientTool === "claude" && !preserveFableHistory) normalizeClaudePassthrough(translatedBody, translatedBody.model);
   } else {
     translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, stream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
     if (!translatedBody) {
@@ -252,7 +263,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Tool normalization: MCP-equivalent built-in dedup (Claude clients) + same-name
   // dedup for DeepSeek models (upstream rejects duplicate tool names on all endpoints).
-  if (Array.isArray(translatedBody.tools)) {
+  if (!preserveFableHistory && Array.isArray(translatedBody.tools)) {
     const { tools: deduped, stripped } = dedupeTools(translatedBody.tools, { clientTool, model, messages: translatedBody.messages });
     if (stripped.length > 0) {
       translatedBody.tools = deduped;
@@ -334,13 +345,13 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   }
 
   // Custom prompt: user-authored instruction, independent of the savers above
-  if (customPromptEnabled && injectCustomPrompt(translatedBody, finalFormat, customPrompt)) {
+  if (!preserveFableHistory && customPromptEnabled && injectCustomPrompt(translatedBody, finalFormat, customPrompt)) {
     xf.push(`CUSTOMPROMPT:${customPrompt.trim().length}c`);
   }
 
   // PXPIPE: image bulky context (Claude-format bodies only), last saver before dispatch
   let pxpipeSummary = null;
-  if (pxpipeEnabled) {
+  if (!preserveFableHistory && pxpipeEnabled) {
     const pxpipeResult = await compressWithPxpipe(translatedBody, {
       enabled: true, format: finalFormat, model: upstreamModel,
       minChars: pxpipeMinChars, timeoutMs: pxpipeTimeoutMs, transform: pxpipeTransform,
