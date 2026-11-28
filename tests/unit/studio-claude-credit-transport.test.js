@@ -4,7 +4,7 @@ import { DefaultExecutor } from "../../open-sse/executors/default.js";
 import { FORMATS } from "../../open-sse/translator/formats.js";
 import { CLAUDE_SYSTEM_PROMPT } from "../../open-sse/config/appConstants.js";
 
-const model = "claude-opus-5-5";
+const model = "claude-fable-5-2";
 const credentials = { apiKey: "synthetic-key" };
 function translate(format, body, provider = "anthropic") {
   return translateRequest(format, FORMATS.CLAUDE, model, structuredClone(body), false,
@@ -21,6 +21,14 @@ describe("Claude promotional credit API transport", () => {
     expect(headers.get("anthropic-beta")).not.toContain("claude-code");
     expect(headers.has("authorization")).toBe(false);
     expect(translate(FORMATS.OPENAI,body,"claude").system.map(b=>b.text)).toContain(CLAUDE_SYSTEM_PROMPT);
+  });
+  it("preserves the original Agent SDK user agent and beta headers for Anthropic", () => {
+    const rawHeaders = { "user-agent": "claude-cli/2.1.327 (external, sdk-ts, agent-sdk/0.2.0)",
+      "x-app": "cli", "anthropic-beta": "claude-code-20250219" };
+    const headers = new Headers(new DefaultExecutor("anthropic").buildHeaders({ ...credentials, rawHeaders }, true, undefined, model));
+    expect(headers.get("user-agent")).toBe(rawHeaders["user-agent"]);
+    expect(headers.get("x-app")).toBe("cli");
+    expect(headers.get("anthropic-beta")).toContain(rawHeaders["anthropic-beta"]);
   });
   it("keeps native context management, hosted tools and caller-supplied identity", () => {
     const body = { model, max_tokens:16, system:[{type:"text",text:CLAUDE_SYSTEM_PROMPT}],

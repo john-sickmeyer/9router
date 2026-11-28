@@ -197,8 +197,8 @@ describe("Studio client-to-provider pipeline", () => {
       { id: "subscriber", provider: "claude", isActive: true, accessToken: "oauth-fixture" },
     ];
     const send = () => handleChat(new Request("http://localhost/v1/messages", { method: "POST",
-      headers: { "content-type": "application/json" }, body: JSON.stringify({
-        model: "cc/claude-opus-5-5@standard(high)", stream: false, messages: [{ role: "user", content: "Hi" }], max_tokens: 12,
+      headers: { "content-type": "application/json", "user-agent": "claude-cli/2.1.327 (external, sdk-ts, agent-sdk/0.2.0)", "x-app": "cli" }, body: JSON.stringify({
+        model: "cc/claude-fable-5-2@standard(high)", stream: false, messages: [{ role: "user", content: "Hi" }], max_tokens: 12,
       }) }));
     const first = await send();
     expect(first.headers.get("x-9router-serving-provider")).toBe("anthropic");
@@ -210,7 +210,32 @@ describe("Studio client-to-provider pipeline", () => {
     expect(await fallback.text()).toContain("OK");
     await (await send()).text();
     expect(fx.sent.map(r => r.account)).toEqual(["grant-key", "grant-key", "subscriber", "subscriber"]);
-    for (const r of fx.sent) expect(r.body).toMatchObject({ model: "claude-opus-5-5", output_config: { effort: "high" } });
+    for (const r of fx.sent) expect(r.body).toMatchObject({ model: "claude-fable-5-2", output_config: { effort: "high" } });
+  });
+  it("keeps bare and cc/ non-Fable models on subscriptions and refuses direct API attempts without sending them", async () => {
+    vi.stubEnv("STUDIO_CURATED_CATALOG", "1");
+    try {
+      fx.creditLinked = true;
+      fx.accounts = [
+        { id: "grant-key", provider: "anthropic", isActive: true, apiKey: "fixture" },
+        { id: "subscriber", provider: "claude", isActive: true, accessToken: "fixture" },
+      ];
+      const send = model => handleChat(new Request("http://localhost/v1/messages", { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({
+          model, stream: false, max_tokens: 12, messages: [{ role: "user", content: "Hi" }],
+        }) }));
+      for (const model of ["claude-opus-5-5", "cc/claude-opus-5-5@standard(high)", "claude-sonnet-5-5"]) {
+        const response = await send(model);
+        expect(response.status).toBe(200);
+        await response.text();
+      }
+      for (const model of ["anthropic/claude-opus-5-5", "anthropic/claude-haiku-5-5"]) {
+        const response = await send(model);
+        expect(response.status).toBe(400);
+        expect(await response.text()).toContain("reserves the Anthropic API for Fable");
+      }
+      expect(fx.sent.map(r => r.account)).toEqual(["subscriber", "subscriber", "subscriber"]);
+    } finally { vi.unstubAllEnvs(); }
   });
   it("rotates Claude after weekly exhaustion and skips it on subsequent requests", async () => {
     fx.accounts = ["one", "two"].map(id => ({ id, provider: "claude", isActive: true, accessToken: "fixture" }));
