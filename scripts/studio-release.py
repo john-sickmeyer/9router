@@ -103,6 +103,11 @@ def restore_db(backup):
         (DATA / ('db/data.sqlite' + suffix)).unlink(missing_ok=True)
     shutil.copy2(backup / 'data.sqlite', DATA / 'db/data.sqlite')
 
+def backup_identities(backup):
+    uri = (backup / 'data.sqlite').as_uri() + '?mode=ro&immutable=1'
+    with closing(sqlite3.connect(uri, uri=True)) as snapshot:
+        return sorted(snapshot.execute('SELECT id, provider FROM providerConnections'))
+
 def recover():
     """Called under release.lock. Recover an interrupted activation after a restart."""
     journal = ROOT / 'activation-in-progress.json'
@@ -118,9 +123,10 @@ def recover():
         switch(previous)
         PLIST.write_bytes((backup / PLIST.name).read_bytes())
         start()
+        baseline = backup_identities(backup) if saved.get('backedUp') else None
         for _ in range(45):
             try:
-                health(previous.name, validate_catalog=False)
+                health(previous.name, baseline, validate_catalog=False)
                 break
             except Exception: time.sleep(1)
         else: raise RuntimeError('Recovery worker is unhealthy; maintenance retained')
@@ -135,7 +141,8 @@ def activate(rev, migrate):
     ROOT.mkdir(parents=True, exist_ok=True)
     previous = (ROOT / 'current').resolve() if (ROOT / 'current').exists() else None
     if not previous and not migrate: raise RuntimeError('First install requires --migrate-stock')
-    baseline = health(previous.name, validate_catalog=False) if previous and not migrate else None
+    preflight = health(previous.name, validate_catalog=False) if previous and not migrate else None
+    baseline = preflight
     backup = ROOT / 'backups' / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + rev[:8])
     backup.mkdir(parents=True, mode=0o700)
     old_plist = PLIST.read_bytes() if PLIST.exists() else None
@@ -173,6 +180,12 @@ def activate(rev, migrate):
         backed_up = True
         saved['backedUp'] = True
         if previous and old_plist: atomic_json(journal, saved)
+        if preflight is not None:
+            # Accounts can be added while existing requests drain. Both workers
+            # must expose every identity captured after the old worker stopped.
+            baseline = backup_identities(backup)
+            if not set(preflight).issubset(baseline):
+                raise RuntimeError('An account was removed or reassigned during drain; update cancelled')
         switch(release)
         node = shutil.which('node')
         if not node: raise RuntimeError('Node is not on PATH')
