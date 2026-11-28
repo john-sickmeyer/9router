@@ -10,5 +10,10 @@ export async function register() {
 
     const { startModelCatalogSync } = await import("@/lib/modelCatalog/sync.js");
     startModelCatalogSync();
+
+    if (process.env.STUDIO_CURATED_CATALOG === "1" && process.env.NEXT_PHASE !== "phase-production-build") {
+      const { startClaudeCreditRecovery } = await import("@/lib/studio/claudeCreditRecovery.js");
+      startClaudeCreditRecovery();
+    }
   }
 }

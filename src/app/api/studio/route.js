@@ -4,6 +4,7 @@ import { isOpenaiPoolEnabled, OPENAI_POOL_MODELS, OPENAI_CURRENT_EFFORTS, OPENAI
 import { controlStatus } from "@/lib/studio/audit";
 import { ultrafastStatus } from "@/lib/studio/ultrafastHealth.js";
 import { claudeCreditDashboard } from "@/lib/db/repos/claudeCreditsRepo.js";
+import { claudeCreditRecoveryStatus } from "@/lib/studio/claudeCreditRecovery.js";
 import { getOpenaiAdminBalances } from "@/lib/studio/openaiAdminBalance.js";
 import { CODEX_EFFORTS, CLAUDE_EFFORTS, CLAUDE_FAST_MODELS, CLAUDE_FAST_ENABLED, STUDIO_VISIBLE_MODELS, STUDIO_CODEX_PICKER_SPEEDS, isStudioCuratedCatalogEnabled, CAPABILITY_TTL_MS } from "open-sse/config/studioControls.js";
 import { STUDIO_KIMI_MODELS } from "open-sse/config/moonshot.js";
@@ -37,7 +38,7 @@ export async function GET() {
     lithosModels: configured.has("lithosai") ? [LITHOS_KIMI_ROUTE] : [],
     poolChoices: isOpenaiPoolEnabled() ? OPENAI_POOL_MODELS.map(id => ({ id,
       speeds: ["standard", "fast", "ultrafast"], efforts: OPENAI_CURRENT_EFFORTS })) : [],
-    claudeCredits: await claudeCreditDashboard(allConnections),
+    claudeCredits: { ...await claudeCreditDashboard(allConnections), recovery: claudeCreditRecoveryStatus() },
     openaiPool: {
       credit: await getOpenaiCreditBalance(),
       // Cached admin-key balances for every OpenAI connection, including paused ones. No network here.

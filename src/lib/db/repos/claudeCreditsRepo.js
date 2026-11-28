@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { getAdapter } from "../driver.js";
-import { CREDIT_RECHECK_MS } from "../../../../open-sse/config/claudeCredits.js";
+import { CREDIT_PROBE, CREDIT_RECHECK_MS, LEGACY_CREDIT_RECHECK_MS } from "../../../../open-sse/config/claudeCredits.js";
 
 const SCOPE = "studioClaudeCredits";
 const fingerprint = key => createHash("sha256").update(key).digest("hex");
@@ -19,6 +19,46 @@ function keyMatches(link, connection) {
   return connection?.apiKey && link.keyHash === fingerprint(connection.apiKey);
 }
 
+function recordedLimit(link, now) {
+  if (link.balanceUsd == null || link.estimateRetiredAt) return null;
+  if (Date.parse(link.expiresAt) <= now) return "grant-expired";
+  if (link.spentUsd >= link.balanceUsd) return "estimate-exhausted";
+  if (link.unpriced) return "unpriced-usage";
+  return null;
+}
+
+function setOffline(link, reason, since) {
+  link.offlineAt = new Date(since).toISOString();
+  link.offlineReason = reason;
+  link.retryAt = new Date(since + CREDIT_RECHECK_MS).toISOString();
+}
+
+// Old links recorded only a six-hour retry time. Keep the original failure
+// time when converting them to the weekly schedule.
+function normalizeRecovery(link, now) {
+  if (link.offlineAt) return false;
+  if (link.retryAt) {
+    const since = Date.parse(link.retryAt) - LEGACY_CREDIT_RECHECK_MS;
+    setOffline(link, "balance", Number.isFinite(since) ? since : now);
+    return true;
+  }
+  const reason = recordedLimit(link, now);
+  if (!reason) return false;
+  setOffline(link, reason, reason === "grant-expired" ? Date.parse(link.expiresAt) : now);
+  return true;
+}
+
+function activeAccount(db, link) {
+  return db.get("SELECT id FROM providerConnections WHERE id=? AND provider='claude' AND authType='oauth' AND isActive=1", [link.accountId]);
+}
+
+function activeKey(db, id, link) {
+  if (!activeAccount(db, link)) return null;
+  const row = db.get("SELECT data FROM providerConnections WHERE id=? AND provider='anthropic' AND authType='apikey' AND isActive=1", [id]);
+  const key = row && JSON.parse(row.data);
+  return keyMatches(link, key) ? key : null;
+}
+
 export async function claudeCreditDashboard(connections) {
   const db = await getAdapter();
   const keys = connections.filter(c => c.provider === "anthropic" && c.authType === "apikey");
@@ -27,9 +67,17 @@ export async function claudeCreditDashboard(connections) {
   for (const row of db.all("SELECT key,value FROM kv WHERE scope=?", [SCOPE])) {
     const link = JSON.parse(row.value);
     const key = keys.find(k => k.id === row.key);
-    links.push({ keyId: row.key, accountId: link.accountId, keyChanged: !keyMatches(link, key),
-      remainingUsd: link.balanceUsd == null ? null : Math.max(0, link.balanceUsd - link.spentUsd),
-      expiresAt: link.expiresAt, retryAt: link.retryAt, spentUsd: link.spentUsd, unpriced: link.unpriced });
+    const account = accounts.find(a => a.id === link.accountId);
+    const keyChanged = !keyMatches(link, key);
+    const paused = keyChanged || key?.isActive === false || !account || account.isActive === false;
+    normalizeRecovery(link, Date.now());
+    links.push({ keyId: row.key, accountId: link.accountId, keyChanged,
+      status: paused ? "paused" : link.retryAt ? "offline" : "online",
+      remainingUsd: link.estimateRetiredAt || link.balanceUsd == null ? null : Math.max(0, link.balanceUsd - link.spentUsd),
+      expiresAt: link.estimateRetiredAt ? null : link.expiresAt, retryAt: link.retryAt,
+      offlineAt: link.offlineAt ?? null, offlineReason: link.offlineReason ?? null,
+      lastProbeAt: link.lastProbeAt ?? null, lastProbeStatus: link.lastProbeStatus ?? null,
+      spentUsd: link.spentUsd, unpriced: link.unpriced });
   }
   const identity = c => ({ id: c.id, name: c.email || c.name || c.id, active: c.isActive !== false });
   return { accounts: accounts.map(identity), keys: keys.map(identity), links };
@@ -60,8 +108,10 @@ export async function saveClaudeCreditLink(input) {
       const other = JSON.parse(row.value);
       if (other.accountId === accountId || other.keyHash === keyHash) throw new Error("This account or key already has a link. Remove it before relinking.");
     }
-    write(db, keyId, { accountId, keyHash, revision: randomUUID(), balanceUsd: balance,
-      expiresAt: expiry && new Date(expiry).toISOString(), spentUsd: 0, unpriced: 0, retryAt: null });
+    const link = { accountId, keyHash, revision: randomUUID(), balanceUsd: balance,
+      expiresAt: expiry && new Date(expiry).toISOString(), spentUsd: 0, unpriced: 0, retryAt: null };
+    normalizeRecovery(link, Date.now());
+    write(db, keyId, link);
   });
 }
 
@@ -70,26 +120,73 @@ export async function hasClaudeCreditLinks() {
   return Boolean(db.get("SELECT 1 FROM kv WHERE scope=? LIMIT 1", [SCOPE]));
 }
 
-export async function eligibleClaudeCreditKeys(connections, now = Date.now()) {
+export async function eligibleClaudeCreditKeys(connections, now = Date.now(), { includeUnlinked = false } = {}) {
   const db = await getAdapter();
   const eligible = new Map();
   for (const c of connections) {
     const link = read(db, c.id);
-    if (!link || !keyMatches(link, c) || Date.parse(link.retryAt) > now) continue;
-    if (link.balanceUsd !== null && (Date.parse(link.expiresAt) <= now || link.spentUsd >= link.balanceUsd || link.unpriced)) continue;
-    if (!db.get("SELECT id FROM providerConnections WHERE id=? AND provider='claude' AND authType='oauth' AND isActive=1", [link.accountId])) continue;
+    if (!link) {
+      if (includeUnlinked) eligible.set(c.id, null);
+      continue;
+    }
+    if (c.isActive === false || !keyMatches(link, c) || link.retryAt || recordedLimit(link, now) || !activeAccount(db, link)) continue;
     eligible.set(c.id, link.revision);
   }
   return eligible;
 }
 
-export async function suspendClaudeCredits(keyId, revision) {
+export async function suspendClaudeCredits(keyId, revision, reason, now = Date.now()) {
   const db = await getAdapter();
   db.transaction(() => {
     const link = read(db, keyId);
-    if (link?.revision !== revision) return;
-    link.retryAt = new Date(Date.now() + CREDIT_RECHECK_MS).toISOString();
+    if (!link || link.revision !== revision || link.retryAt) return;
+    setOffline(link, reason, now);
     write(db, keyId, link);
+  });
+}
+
+export async function claimClaudeCreditProbe(now = Date.now()) {
+  const db = await getAdapter();
+  return db.transaction(() => {
+    for (const row of db.all("SELECT key,value FROM kv WHERE scope=? ORDER BY key", [SCOPE])) {
+      const link = JSON.parse(row.value);
+      if (normalizeRecovery(link, now)) write(db, row.key, link);
+      if (!link.retryAt || Date.parse(link.retryAt) > now || link.probeLeaseUntil > now) continue;
+      const key = activeKey(db, row.key, link);
+      if (!key) continue;
+      link.probeId = randomUUID();
+      link.probeLeaseUntil = now + CREDIT_PROBE.leaseMs;
+      write(db, row.key, link);
+      return { keyId: row.key, revision: link.revision, probeId: link.probeId,
+        apiKey: key.apiKey, providerSpecificData: key.providerSpecificData };
+    }
+    return null;
+  });
+}
+
+export async function finishClaudeCreditProbe(claim, result, now = Date.now()) {
+  const db = await getAdapter();
+  return db.transaction(() => {
+    const link = read(db, claim.keyId);
+    if (!link || link.revision !== claim.revision || link.probeId !== claim.probeId || !activeKey(db, claim.keyId, link)) return false;
+    delete link.probeId;
+    delete link.probeLeaseUntil;
+    link.lastProbeAt = new Date(now).toISOString();
+    link.lastProbeStatus = result.status;
+    if (result.ok) {
+      // A successful completion proves availability, but cannot price a renewed grant.
+      if (link.balanceUsd != null && (link.offlineReason === "balance" || recordedLimit(link, now))) {
+        link.estimateRetiredAt = link.lastProbeAt;
+      }
+      link.retryAt = null;
+      link.offlineAt = null;
+      link.offlineReason = null;
+      link.revision = randomUUID();
+    } else {
+      link.retryAt = new Date(now + CREDIT_RECHECK_MS).toISOString();
+    }
+    write(db, claim.keyId, link);
+    return true;
   });
 }
 
@@ -97,8 +194,9 @@ export async function suspendClaudeCredits(keyId, revision) {
 export function debitClaudeCredit(db, entry) {
   if (entry.provider !== "anthropic") return;
   const link = read(db, entry.connectionId);
-  if (!link) return;
+  if (!link || (entry.claudeCreditRevision && link.revision !== entry.claudeCreditRevision)) return;
   if (entry.cost > 0) link.spentUsd += entry.cost;
   else if (Object.values(entry.tokens || {}).some(v => typeof v === "number" && v > 0)) link.unpriced++;
+  normalizeRecovery(link, Date.now());
   write(db, entry.connectionId, link);
 }
