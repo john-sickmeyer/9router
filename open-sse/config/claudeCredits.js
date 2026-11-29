@@ -2,6 +2,8 @@ export const ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models";
 export const ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages";
 export const CREDIT_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
 export const LEGACY_CREDIT_RECHECK_MS = 6 * 60 * 60 * 1000;
+// Keep the original request open across short input-token rate-limit windows.
+export const FABLE_POOL_WAIT_MS = 120_000;
 export const CREDIT_PROBE = Object.freeze({
   lines: Object.freeze(["haiku", "sonnet"]), pageSize: 100,
   maxTokens: 8, timeoutMs: 25_000, leaseMs: 120_000, tickMs: 60_000,

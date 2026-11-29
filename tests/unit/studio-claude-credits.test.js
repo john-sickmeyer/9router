@@ -1,12 +1,14 @@
 import { beforeEach, afterAll, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { canUseClaudeCredits, claudeCreditFailure, routeClaudeCredits, validateAnthropicKey } from "../../open-sse/services/claudeCredits.js";
-import { CREDIT_PROBE, CREDIT_RECHECK_MS, LEGACY_CREDIT_RECHECK_MS } from "../../open-sse/config/claudeCredits.js";
+import { CREDIT_PROBE, CREDIT_RECHECK_MS, FABLE_POOL_WAIT_MS, LEGACY_CREDIT_RECHECK_MS } from "../../open-sse/config/claudeCredits.js";
+import { MEMORY_CONFIG } from "../../open-sse/config/runtimeConfig.js";
+import { extractClientSessionId } from "../../open-sse/utils/sessionManager.js";
 
 const { state } = vi.hoisted(() => ({ state: {} }));
 vi.mock("@/lib/db/driver.js", () => ({ getAdapter: async () => state.adapter }));
 const { saveClaudeCreditLink, eligibleClaudeCreditKeys, suspendClaudeCredits, debitClaudeCredit, claudeCreditDashboard,
-  claimClaudeCreditProbe, finishClaudeCreditProbe, noteClaudeCreditCapacity } =
+  claimClaudeCreditProbe, finishClaudeCreditProbe, noteClaudeCreditCapacity, assignClaudeCreditSession, claudeCreditSessionKey } =
   await import("@/lib/db/repos/claudeCreditsRepo.js");
 const { runClaudeCreditRecovery } = await import("@/lib/studio/claudeCreditRecovery.js");
 
@@ -168,6 +170,95 @@ describe("Claude subscriber credits", () => {
     await finishClaudeCreditProbe(retry, { ok: false, status: 400, reason: "balance" }, until + 1);
     expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({ status: "offline", offlineReason: "balance",
       retryAt: new Date(until + 1 + CREDIT_RECHECK_MS).toISOString() });
+  });
+  it("balances concurrent sessions across eligible keys and moves only the session whose key is unavailable", async () => {
+    const keys = ["a", "b", "c"].map(id => ({ id }));
+    const now = Date.now();
+    const sessions = ["1", "2", "3", "4", "5", "6"].map(id => claudeCreditSessionKey("gateway", "fable", id));
+    const picks = await Promise.all(sessions.map(s => assignClaudeCreditSession(keys, s, now)));
+    expect(picks.map(c => c.id)).toEqual(["a", "b", "c", "a", "b", "c"]);
+    for (let i = 0; i < sessions.length; i++) {
+      expect((await assignClaudeCreditSession([...keys].reverse(), sessions[i], now + 1)).id).toBe(picks[i].id);
+    }
+    expect((await assignClaudeCreditSession(keys.slice(1), sessions[0], now + 2)).id).toBe("b");
+    expect((await assignClaudeCreditSession(keys.slice(1), sessions[3], now + 2)).id).toBe("c");
+    const after = await Promise.all(sessions.map(s => assignClaudeCreditSession(keys, s, now + 3)));
+    expect(after.map(c => c.id)).toEqual(["b", "b", "c", "c", "b", "c"]);
+    expect((await assignClaudeCreditSession(keys, "new", now + 4)).id).toBe("a");
+    await assignClaudeCreditSession(keys, "later", now + MEMORY_CONFIG.sessionTtlMs + 10);
+    expect(db.all("SELECT key FROM kv WHERE scope=?", ["studioClaudeCreditSessions"])).toEqual([{ key: "later" }]);
+  });
+  it("scopes stable native session IDs to a gateway credential and ignores per-request and user IDs", () => {
+    const sid = "12345678-1234-1234-1234-123456789abc";
+    const client = (headers, user) => extractClientSessionId(headers, { metadata: { user_id: user } }, "claude-credits", false);
+    const id = client({ "x-claude-code-session-id": sid });
+    expect(client({}, JSON.stringify({ session_id: sid }))).toBe(id);
+    expect(client({}, "account_x_session_" + sid)).toBe(id);
+    expect(client({ "x-client-request-id": "changing" }, "one-user")).toBeNull();
+    expect(claudeCreditSessionKey("first", "fable", id)).not.toBe(claudeCreditSessionKey("second", "fable", id));
+    expect(claudeCreditSessionKey("first", "fable", null)).toBeNull();
+  });
+  it("retains the earliest routable key reset and clears its backoff only on a later success", async () => {
+    const now = Date.now(), until = now + 20_000, model = "claude-fable-5-2";
+    await saveClaudeCreditLink(link);
+    const revision = (await eligibleClaudeCreditKeys([key])).get(key.id);
+    await noteClaudeCreditCapacity(key.id, revision, model, { status: 429, resetsAtMs: until }, now);
+    const cooldowns = new Map();
+    expect((await eligibleClaudeCreditKeys([key], now, { model, cooldowns })).size).toBe(0);
+    expect(cooldowns.get(key.id)).toBe(new Date(until).toISOString());
+    const success = { provider: "anthropic", connectionId: key.id, claudeCreditRevision: revision, model, status: "ok" };
+    debitClaudeCredit(db, { ...success, timestamp: new Date(until - 1).toISOString() });
+    expect((await claudeCreditDashboard([key, oauth])).links[0].status).toBe("cooldown");
+    debitClaudeCredit(db, { ...success, timestamp: new Date(until + 1).toISOString() });
+    expect((await claudeCreditDashboard([key, oauth])).links[0].status).toBe("online");
+    await suspendClaudeCredits(key.id, revision, "balance", now);
+    cooldowns.clear();
+    await eligibleClaudeCreditKeys([key], now, { model, cooldowns });
+    expect(cooldowns.size).toBe(0);
+  });
+  it("keeps the same request until the first short reset when OAuth is also exhausted", async () => {
+    const attempts = [], until = Date.now() + 35;
+    const response = await routeClaudeCredits(async (provider, stage) => {
+      attempts.push([provider, stage.requestId, Date.now()]);
+      if (attempts.length === 3) return new Response("OK");
+      Object.assign(stage, { exhausted: true, canFallback: true, retryAt: provider === "anthropic" ? until : until + 7200_000 });
+      return new Response(null, { status: 503 });
+    });
+    expect(attempts.map(a => a[0])).toEqual(["anthropic", "claude", "anthropic"]);
+    expect(new Set(attempts.map(a => a[1])).size).toBe(1);
+    expect(attempts[2][2]).toBeGreaterThanOrEqual(until);
+    expect(response.headers.get("x-9router-serving-provider")).toBe("anthropic");
+    expect(await response.text()).toBe("OK");
+  });
+  it.each(["anthropic", "claude"])("returns the earlier reset from %s when it exceeds the wait budget", async first => {
+    const soon = Date.now() + FABLE_POOL_WAIT_MS + 10_000;
+    const run = vi.fn(async (provider, stage) => {
+      Object.assign(stage, { canFallback: true, exhausted: true, retryAt: provider === first ? soon : soon + 7200_000 });
+      return new Response(null, { status: 503 });
+    });
+    const response = await routeClaudeCredits(run);
+    expect(response.status).toBe(429);
+    expect(Number(response.headers.get("retry-after"))).toBe(Math.ceil((soon - Date.now()) / 1000));
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+  it("does not replay an accepted subscription response or a cancelled waiting request", async () => {
+    const controller = new AbortController();
+    const run = vi.fn(async (provider, stage) => {
+      if (provider === "anthropic") {
+        Object.assign(stage, { canFallback: true, retryAt: Date.now() + 5000 });
+        return new Response(null, { status: 503 });
+      }
+      return new Response("interrupted", { status: 502 });
+    });
+    expect((await routeClaudeCredits(run)).status).toBe(502);
+    expect(run).toHaveBeenCalledTimes(2);
+    const waiting = vi.fn(async (provider, stage) => {
+      Object.assign(stage, { canFallback: true, exhausted: true, retryAt: Date.now() + 5000 });
+      if (provider === "claude") setTimeout(() => controller.abort(), 5);
+      return new Response(null, { status: 503 });
+    });
+    expect((await routeClaudeCredits(waiting, controller.signal)).status).toBe(499);
+    expect(waiting).toHaveBeenCalledTimes(2);
   });
   it("uses only authenticated model discovery to validate a key", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ data: [] })).mockResolvedValueOnce(new Response(null,{status:429}));

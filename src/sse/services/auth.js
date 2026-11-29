@@ -1,7 +1,7 @@
 import { connectionSupportsControls, controlLockKey } from "open-sse/services/studioControls.js";
 import { isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
 import { isFableCreditModel } from "open-sse/services/claudeCredits.js";
-import { eligibleClaudeCreditKeys } from "@/lib/db/repos/claudeCreditsRepo.js";
+import { assignClaudeCreditSession, eligibleClaudeCreditKeys } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { billingUnavailable, claimBillingRetry } from "@/lib/studio/openaiBilling.js";
 import { getProviderConnections, getProviderConnectionById, validateApiKey, updateProviderConnection, getSettings, getProxyPools, getOpenaiCreditBalance } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
@@ -45,7 +45,8 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
   const preferredConnectionId = options.ultrafastProbeConnectionId || options.preferredConnectionId || null;
   const requestedModel = options?.requestedModel || model;
   const lockKey = controlLockKey(model, options.requestControls);
-  const isLocked = c => isModelLockActive(c, model) || isModelLockActive(c, lockKey);
+  const creditCooldowns = options.claudeCreditsOnly ? new Map() : null;
+  const isLocked = c => creditCooldowns?.has(c.id) || isModelLockActive(c, model) || isModelLockActive(c, lockKey);
   // Quota HTTP reads run outside the shared selection mutex.
   if (resolveProviderId(provider) === "codex") {
     await recoverCodexQuotaForSelection(model, options.requestControls, excludeSet, requestedModel);
@@ -106,8 +107,8 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     } else allConnections = await getProviderConnections({ provider: providerId, isActive: true });
     const checkClaudeCredits = options.claudeCreditsOnly || (providerId === "anthropic" && isStudioCuratedCatalogEnabled());
     const claudeCreditKeys = checkClaudeCredits
-      ? await eligibleClaudeCreditKeys(allConnections, Date.now(), { includeUnlinked: !options.claudeCreditsOnly, model }) : null;
-    if (claudeCreditKeys) allConnections = allConnections.filter(c => claudeCreditKeys.has(c.id));
+      ? await eligibleClaudeCreditKeys(allConnections, Date.now(), { includeUnlinked: !options.claudeCreditsOnly, model, cooldowns: creditCooldowns }) : null;
+    if (claudeCreditKeys) allConnections = allConnections.filter(c => claudeCreditKeys.has(c.id) || creditCooldowns?.has(c.id));
     const credit = providerId === "openai" ? await getOpenaiCreditBalance() : null;
     // Grant credits first. A depleted account continues only when the operator
     // marked it for paid usage, and only after every funded account.
@@ -209,7 +210,8 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       }
       // Find earliest persistent lock or lazy Antigravity quota-cache reset for retry timing.
       const lockedConns = connections.filter(c => isLocked(c));
-      const expiries = lockedConns.map(c => [getModelLockUntil(c, model), getModelLockUntil(c, lockKey)]
+      const lockTimes = c => [getModelLockUntil(c, model), getModelLockUntil(c, lockKey), creditCooldowns?.get(c.id)];
+      const expiries = lockedConns.map(c => lockTimes(c)
         .filter(Boolean).sort().at(-1)).filter(Boolean);
       if (isAntigravity && model && antigravityQuotaCache) {
         connections.forEach((c) => {
@@ -221,9 +223,10 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       }
       const earliest = expiries.sort()[0] || null;
       if (earliest) {
-        const earliestConn = lockedConns.find(c => [getModelLockUntil(c, model), getModelLockUntil(c, lockKey)].includes(earliest));
+        const earliestConn = lockedConns.find(c => lockTimes(c).includes(earliest));
         const unavailableMessage = providerId === "claude"
           ? "All Claude accounts are at a usage limit or in cooldown for this model."
+          : creditCooldowns?.has(earliestConn?.id) ? "Linked Anthropic API keys are temporarily unavailable for this model."
           : earliestConn?.lastError || null;
         log.warn("AUTH", `${provider} | all ${connections.length} accounts locked for ${model || "all"} (${formatRetryAfter(earliest)}) | lastError=${unavailableMessage?.slice(0, 100)}`);
         return {
@@ -245,7 +248,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
 
     let connection;
     // Pin to preferred connection if specified and available
-    if (preferredConnectionId) {
+    if (options.claudeCreditsOnly) {
+      connection = await assignClaudeCreditSession(availableConnections, options.creditSessionKey);
+    } else if (preferredConnectionId) {
       connection = availableConnections.find((c) => c.id === preferredConnectionId);
       if (connection) {
         log.info("AUTH", `${provider} | pinned to ${connection.id?.slice(0, 8)} (${connection.name || connection.email || "unnamed"})`);

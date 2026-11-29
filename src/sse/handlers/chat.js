@@ -7,7 +7,7 @@ import { classifyOpenaiFailure } from "open-sse/services/openaiPlatform.js";
 import { blockOpenaiBilling, releaseBillingRetry } from "@/lib/studio/openaiBilling.js";
 import { isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
 import { routeClaudeCredits, claudeCreditFailure, canUseClaudeCredits, isFableCreditModel } from "open-sse/services/claudeCredits.js";
-import { hasClaudeCreditLinks, noteClaudeCreditCapacity, suspendClaudeCredits } from "@/lib/db/repos/claudeCreditsRepo.js";
+import { claudeCreditSessionKey, hasClaudeCreditLinks, noteClaudeCreditCapacity, suspendClaudeCredits } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { routeOpenaiPool } from "../services/openaiPool.js";
 import { recordControl, isControlDraining } from "@/lib/studio/audit.js";
 
@@ -38,7 +38,7 @@ import { detectFormat } from "open-sse/services/provider.js";
 import { createCodexTurnRoute } from "open-sse/services/codexTurnState.js";
 import { monitorsUltrafast, recordLiveDelivery } from "@/lib/studio/ultrafastHealth.js";
 import { speedSessionId } from "@/lib/studio/speedTraffic.js";
-import { resolveSessionIdentity } from "open-sse/utils/sessionManager.js";
+import { extractClientSessionId, resolveSessionIdentity } from "open-sse/utils/sessionManager.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { getProjectIdForConnection } from "open-sse/services/projectId.js";
@@ -307,10 +307,13 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   }
   if (!poolOutcome && modelProvider === "claude" &&
       canUseClaudeCredits(modelStr, modelInfo.model, clientRawRequest?.headers || {}, body) && await hasClaudeCreditLinks()) {
+    const sessionId = extractClientSessionId(clientRawRequest?.headers, body, "claude-credits", false);
+    const sessionKey = claudeCreditSessionKey(apiKey, splitControlModel(modelInfo.model).model, sessionId);
     return routeClaudeCredits((member, outcome) => {
       outcome.member = member;
+      outcome.creditSessionKey = sessionKey;
       return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, requestedModel, outcome);
-    });
+    }, request?.signal);
   }
   const provider = poolOutcome?.member || modelProvider;
   const creditAttempt = provider === "anthropic" && poolOutcome?.policy === "claude-api-first";
@@ -346,6 +349,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     if (request?.signal?.aborted) return errorResponse(499, "Request aborted");
     const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, {
       claudeCreditsOnly: creditAttempt,
+      creditSessionKey: creditAttempt ? poolOutcome.creditSessionKey : null,
       requestedModel: requestedModel || model, requestControls, preferredConnectionId: turnRoute?.preferredConnectionId,
       creditStage: poolOutcome?.stage?.creditStage, speedStage: poolOutcome?.stage?.speedStage,
     });
@@ -362,12 +366,17 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, `No ${provider} account in this routing stage for ${model}.`);
     }
     if (credentials?.noEligibleControls) {
+      if (poolOutcome?.policy === "claude-api-first") poolOutcome.exhausted = true;
       if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.empty = excludeConnectionIds.size === 0; poolOutcome.reason ||= "api-model-unavailable"; }
       return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, `No eligible account for ${provider}/${model} at ${requestControls?.tier || "standard"} speed and ${requestControls?.effort || "default"} effort. Refresh account capabilities in Studio controls.`);
     }
 
     // All accounts unavailable
     if (!credentials || credentials.allRateLimited || credentials.billingBlocked) {
+      if (poolOutcome?.policy === "claude-api-first") {
+        poolOutcome.exhausted = true;
+        poolOutcome.retryAt = Date.parse(credentials?.retryAfter);
+      }
       // A stage with no account to try should not mask an earlier, more useful failure.
       if (poolOutcome && !excludeConnectionIds.size && (!credentials || credentials.stageReason === "api-paid-usage-unavailable")) poolOutcome.empty = true;
       if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.reason ||= credentials?.stageReason
@@ -526,6 +535,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       lastStatus = result.status;
       continue;
     }
+    if (poolOutcome?.policy === "claude-api-first" && result.fallbackSafe === false) return result.response;
     const failureKind = provider === "openai" && result.fallbackSafe !== false
       ? classifyOpenaiFailure(result.status, result.upstreamError?.code, result.upstreamError?.type, result.upstreamError?.param)
       : null;

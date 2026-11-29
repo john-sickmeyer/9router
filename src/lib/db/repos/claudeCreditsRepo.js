@@ -1,9 +1,11 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { getAdapter } from "../driver.js";
 import { CREDIT_PROBE, CREDIT_RECHECK_MS, LEGACY_CREDIT_RECHECK_MS } from "../../../../open-sse/config/claudeCredits.js";
 import { checkFallbackError } from "../../../../open-sse/services/accountFallback.js";
+import { MEMORY_CONFIG } from "../../../../open-sse/config/runtimeConfig.js";
 
 const SCOPE = "studioClaudeCredits";
+const SESSION_SCOPE = "studioClaudeCreditSessions";
 const fingerprint = key => createHash("sha256").update(key).digest("hex");
 
 function read(db, id) {
@@ -140,7 +142,31 @@ export async function hasClaudeCreditLinks() {
   return Boolean(db.get("SELECT 1 FROM kv WHERE scope=? LIMIT 1", [SCOPE]));
 }
 
-export async function eligibleClaudeCreditKeys(connections, now = Date.now(), { includeUnlinked = false, model } = {}) {
+export function claudeCreditSessionKey(apiKey, model, sessionId) {
+  return sessionId ? fingerprint(JSON.stringify([apiKey || null, model, sessionId])) : null;
+}
+
+// Reserve at selection time so concurrently arriving sessions see each other's
+// assignments. An older response cannot move a session back after failover.
+export async function assignClaudeCreditSession(available, sessionKey, now = Date.now()) {
+  if (!sessionKey) return available[randomInt(available.length)];
+  const db = await getAdapter();
+  return db.transaction(() => {
+    db.run("DELETE FROM kv WHERE scope=? AND json_extract(value,'$.lastUsedAt')<=?", [SESSION_SCOPE, now - MEMORY_CONFIG.sessionTtlMs]);
+    const previous = db.get("SELECT json_extract(value,'$.connectionId') AS id FROM kv WHERE scope=? AND key=?", [SESSION_SCOPE, sessionKey]);
+    let selected = available.find(c => c.id === previous?.id);
+    if (!selected) {
+      const counts = new Map(db.all("SELECT json_extract(value,'$.connectionId') AS id, count(*) AS n FROM kv WHERE scope=? GROUP BY id",
+        [SESSION_SCOPE]).map(r => [r.id, r.n]));
+      selected = available.reduce((least, c) => (counts.get(c.id) || 0) < (counts.get(least.id) || 0) ? c : least);
+    }
+    db.run("INSERT INTO kv(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value",
+      [SESSION_SCOPE, sessionKey, JSON.stringify({ connectionId: selected.id, lastUsedAt: now })]);
+    return selected;
+  });
+}
+
+export async function eligibleClaudeCreditKeys(connections, now = Date.now(), { includeUnlinked = false, model, cooldowns } = {}) {
   const db = await getAdapter();
   const eligible = new Map();
   for (const c of connections) {
@@ -150,7 +176,10 @@ export async function eligibleClaudeCreditKeys(connections, now = Date.now(), { 
       continue;
     }
     if (c.isActive === false || !keyMatches(link, c) || link.retryAt || recordedLimit(link, now) || !activeAccount(db, link)) continue;
-    if (link.capacity?.until > now && (!model || link.capacity.model === model)) continue;
+    if (link.capacity?.until > now && (!model || link.capacity.model === model)) {
+      cooldowns?.set(c.id, new Date(link.capacity.until).toISOString());
+      continue;
+    }
     eligible.set(c.id, link.revision);
   }
   return eligible;
@@ -235,6 +264,10 @@ export function debitClaudeCredit(db, entry) {
   if (entry.provider !== "anthropic") return;
   const link = read(db, entry.connectionId);
   if (!link || (entry.claudeCreditRevision && link.revision !== entry.claudeCreditRevision)) return;
+  // A metered success after the reset ends this sequence of rate limits. A
+  // late completion from an older stream must preserve a newer cooldown.
+  if (link.capacity && (!entry.status || entry.status === "ok") && link.capacity.model === entry.model
+      && link.capacity.until <= Date.parse(entry.timestamp)) delete link.capacity;
   if (entry.cost > 0) link.spentUsd += entry.cost;
   else if (Object.values(entry.tokens || {}).some(v => typeof v === "number" && v > 0)) link.unpriced++;
   normalizeRecovery(link, Date.now());

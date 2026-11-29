@@ -1,8 +1,10 @@
-import { ANTHROPIC_MODELS_URL, ANTHROPIC_MESSAGES_URL, CLAUDE_AGENT_SDK_UA, CREDIT_PROBE, FABLE_MODEL_ID } from "../config/claudeCredits.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { ANTHROPIC_MODELS_URL, ANTHROPIC_MESSAGES_URL, CLAUDE_AGENT_SDK_UA, CREDIT_PROBE, FABLE_MODEL_ID, FABLE_POOL_WAIT_MS } from "../config/claudeCredits.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
 import { splitControlModel } from "./studioControls.js";
 import { detectClientTool } from "../utils/clientDetector.js";
-import { parseUpstreamError } from "../utils/error.js";
+import { parseUpstreamError, errorResponse, unavailableResponse } from "../utils/error.js";
+import { formatRetryAfter } from "./accountFallback.js";
 
 function listModels(headers, signal, fetcher, limit, afterId) {
   const url = new URL(ANTHROPIC_MODELS_URL);
@@ -148,20 +150,41 @@ export function claudeCreditFailure(result) {
   return null;
 }
 
-export async function routeClaudeCredits(run) {
-  const outcome = { policy: "claude-api-first", requestId: crypto.randomUUID() };
-  const api = await run("anthropic", outcome);
-  if (!api.ok && !outcome.canFallback) return api;
-  let response = api;
-  let provider = "anthropic";
-  if (!api.ok) {
-    await api.body?.cancel();
-    provider = "claude";
-    outcome.fallbackReason = outcome.reason || "api-capacity-unavailable";
-    response = await run(provider, outcome);
-    response.headers.set("x-9router-fallback-reason", outcome.fallbackReason);
+export async function routeClaudeCredits(run, signal) {
+  const route = { policy: "claude-api-first", requestId: crypto.randomUUID() };
+  const deadline = Date.now() + FABLE_POOL_WAIT_MS;
+  for (;;) {
+    if (signal?.aborted) return errorResponse(499, "Request aborted");
+    const api = { ...route };
+    const apiResponse = await run("anthropic", api);
+    if (apiResponse.ok) {
+      apiResponse.headers.set("x-9router-serving-provider", "anthropic");
+      apiResponse.headers.set("x-9router-route-policy", route.policy);
+      return apiResponse;
+    }
+    if (!api.canFallback) return apiResponse;
+    await apiResponse.body?.cancel();
+
+    const subscription = { ...route, fallbackReason: api.reason || "api-capacity-unavailable" };
+    const response = await run("claude", subscription);
+    const retryAt = Math.min(api.retryAt || Infinity, subscription.retryAt || Infinity);
+    if (response.ok || !subscription.exhausted || !Number.isFinite(retryAt)) {
+      response.headers.set("x-9router-serving-provider", "claude");
+      response.headers.set("x-9router-route-policy", route.policy);
+      response.headers.set("x-9router-fallback-reason", subscription.fallbackReason);
+      return response;
+    }
+    await response.body?.cancel();
+    const now = Date.now();
+    if (now >= deadline || retryAt > deadline) {
+      return unavailableResponse(429, "No linked Anthropic API key or Claude subscription can serve this Fable request yet.",
+        retryAt, formatRetryAfter(retryAt), { "x-9router-route-policy": route.policy, "x-9router-request-id": route.requestId });
+    }
+    try {
+      await delay(Math.max(1, retryAt - now), undefined, { signal });
+    } catch (error) {
+      if (signal?.aborted) return errorResponse(499, "Request aborted");
+      throw error;
+    }
   }
-  response.headers.set("x-9router-serving-provider", provider);
-  response.headers.set("x-9router-route-policy", outcome.policy);
-  return response;
 }
