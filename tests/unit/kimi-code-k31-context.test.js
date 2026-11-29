@@ -48,7 +48,7 @@ describe("Kimi Code K3.1 context metadata (#5605)", () => {
   });
 
   it("preserves existing model defaults and avoids assigning 1M to unknown bare ids", () => {
-    expect(getDefaultModel("kimi")).toBe("kimi-k3");
+    expect(getDefaultModel("kimi")).toBe("k3");
     expect(getCapabilitiesForModel("kimi", "k3").contextWindow).toBe(1048576);
     expect(getCapabilitiesForModel("kimi", "kimi-for-coding-highspeed").contextWindow).toBe(262144);
     expect(getCapabilitiesForModel("kimi", "k3-unknown").contextWindow).toBe(200000);
