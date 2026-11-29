@@ -7,7 +7,7 @@ import { classifyOpenaiFailure } from "open-sse/services/openaiPlatform.js";
 import { blockOpenaiBilling, releaseBillingRetry } from "@/lib/studio/openaiBilling.js";
 import { isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
 import { routeClaudeCredits, claudeCreditFailure, canUseClaudeCredits, isFableCreditModel } from "open-sse/services/claudeCredits.js";
-import { hasClaudeCreditLinks, noteClaudeCreditCapacity, suspendClaudeCreditCapacity, suspendClaudeCredits } from "@/lib/db/repos/claudeCreditsRepo.js";
+import { hasClaudeCreditLinks, noteClaudeCreditCapacity, suspendClaudeCredits } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { routeOpenaiPool } from "../services/openaiPool.js";
 import { recordControl, isControlDraining } from "@/lib/studio/audit.js";
 
@@ -310,7 +310,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     return routeClaudeCredits((member, outcome) => {
       outcome.member = member;
       return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, requestedModel, outcome);
-    }, outcome => suspendClaudeCreditCapacity(splitControlModel(modelInfo.model).model, outcome.capacityFailures));
+    });
   }
   const provider = poolOutcome?.member || modelProvider;
   const creditAttempt = provider === "anthropic" && poolOutcome?.policy === "claude-api-first";
@@ -515,9 +515,6 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         await suspendClaudeCredits(credentials.connectionId, credentials.claudeCreditRevision, reason);
       } else if (reason === "capacity") {
         await noteClaudeCreditCapacity(credentials.connectionId, credentials.claudeCreditRevision, model, result);
-        if (creditAttempt) {
-          (poolOutcome.capacityFailures ||= new Map()).set(credentials.connectionId, credentials.claudeCreditRevision);
-        }
       } else {
         // A Haiku health check cannot establish entitlement to a different model.
         await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model, result.resetsAtMs);

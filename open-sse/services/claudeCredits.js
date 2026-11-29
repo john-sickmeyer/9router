@@ -2,6 +2,7 @@ import { ANTHROPIC_MODELS_URL, ANTHROPIC_MESSAGES_URL, CLAUDE_AGENT_SDK_UA, CRED
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
 import { splitControlModel } from "./studioControls.js";
 import { detectClientTool } from "../utils/clientDetector.js";
+import { parseUpstreamError } from "../utils/error.js";
 
 function listModels(headers, signal, fetcher, limit, afterId) {
   const url = new URL(ANTHROPIC_MODELS_URL);
@@ -22,6 +23,12 @@ export async function validateAnthropicKey(key, fetcher = fetch) {
   }
 }
 
+async function readProbeError(response) {
+  const { message, upstreamError, resetsAtMs } = await parseUpstreamError(response);
+  const reason = claudeCreditFailure({ status: response.status, upstreamError, error: message });
+  return { error: { ...upstreamError, message }, reason, resetsAtMs };
+}
+
 async function discoverProbeModels(headers, signal, fetcher) {
   const models = new Map();
   const cursors = new Set();
@@ -29,8 +36,8 @@ async function discoverProbeModels(headers, signal, fetcher) {
   do {
     const response = await listModels(headers, signal, fetcher, CREDIT_PROBE.pageSize, afterId);
     if (!response.ok) {
-      await response.body?.cancel();
-      return { models: [], status: response.status };
+      const { reason, resetsAtMs } = await readProbeError(response);
+      return { models: [], status: response.status, reason: reason || "catalog", resetsAtMs };
     }
     const page = await response.json();
     if (!Array.isArray(page.data)) throw new Error("Invalid Anthropic model list");
@@ -78,7 +85,7 @@ export async function probeClaudeCreditKey(apiKey, fetcher = fetch) {
   let last = { ok: false, status: null, model: null, reason: "catalog" };
   try {
     const catalog = await discoverProbeModels(headers, signal, fetcher);
-    if (catalog.status !== 200) return { ...last, status: catalog.status };
+    if (catalog.status !== 200) return { ...last, status: catalog.status, reason: catalog.reason, resetsAtMs: catalog.resetsAtMs };
     last.reason = "no-suitable-model";
     for (const model of catalog.models) {
       const controls = probeControls(model.capabilities);
@@ -91,8 +98,8 @@ export async function probeClaudeCreditKey(apiKey, fetcher = fetch) {
       });
       last.status = response.status;
       if (!response.ok) {
-        const error = await response.json().catch(() => null);
-        if (!modelRejected(response.status, error?.error, model.id)) return last;
+        const { error, reason, resetsAtMs } = await readProbeError(response);
+        if (!modelRejected(response.status, error, model.id)) return { ...last, reason: reason || last.reason, resetsAtMs };
         last.reason = "model-unavailable";
         continue;
       }
@@ -141,7 +148,7 @@ export function claudeCreditFailure(result) {
   return null;
 }
 
-export async function routeClaudeCredits(run, onFallback) {
+export async function routeClaudeCredits(run) {
   const outcome = { policy: "claude-api-first", requestId: crypto.randomUUID() };
   const api = await run("anthropic", outcome);
   if (!api.ok && !outcome.canFallback) return api;
@@ -149,8 +156,6 @@ export async function routeClaudeCredits(run, onFallback) {
   let provider = "anthropic";
   if (!api.ok) {
     await api.body?.cancel();
-    try { await onFallback?.(outcome); }
-    catch { console.warn("[Studio] Could not update Claude API capacity before OAuth fallback"); }
     provider = "claude";
     outcome.fallbackReason = outcome.reason || "api-capacity-unavailable";
     response = await run(provider, outcome);

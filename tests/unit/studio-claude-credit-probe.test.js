@@ -66,6 +66,15 @@ describe("Claude credit recovery model discovery", () => {
     expect(postBodies(fetcher)).toHaveLength(1);
   });
 
+  it.each(["catalog", "inference"])("keeps the provider retry time for a temporarily throttled %s", async stage => {
+    const retryAt = Math.ceil((Date.now() + 120_000) / 1000) * 1000;
+    const limited = Response.json({ error: { type: "rate_limit_error", message: "Input tokens per minute" } },
+      { status: 429, headers: { "Retry-After": new Date(retryAt).toUTCString() } });
+    const fetcher = vi.fn();
+    if (stage === "inference") fetcher.mockResolvedValueOnce(page([haiku]));
+    fetcher.mockResolvedValueOnce(limited);
+    expect(await probeClaudeCreditKey(key, fetcher)).toMatchObject({ ok: false, status: 429, reason: "capacity", resetsAtMs: retryAt });
+  });
   it("does not infer from retired, expensive or unknown lines or from a failed catalog lookup", async () => {
     const lists = [
       page([{ ...haiku, lifecycle: "retired" }, { ...sonnet, lifecycle: "deprecated" },

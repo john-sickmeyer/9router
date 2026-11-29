@@ -6,7 +6,7 @@ import { CREDIT_PROBE, CREDIT_RECHECK_MS, LEGACY_CREDIT_RECHECK_MS } from "../..
 const { state } = vi.hoisted(() => ({ state: {} }));
 vi.mock("@/lib/db/driver.js", () => ({ getAdapter: async () => state.adapter }));
 const { saveClaudeCreditLink, eligibleClaudeCreditKeys, suspendClaudeCredits, debitClaudeCredit, claudeCreditDashboard,
-  claimClaudeCreditProbe, finishClaudeCreditProbe, noteClaudeCreditCapacity, suspendClaudeCreditCapacity } =
+  claimClaudeCreditProbe, finishClaudeCreditProbe, noteClaudeCreditCapacity } =
   await import("@/lib/db/repos/claudeCreditsRepo.js");
 const { runClaudeCreditRecovery } = await import("@/lib/studio/claudeCreditRecovery.js");
 
@@ -137,20 +137,37 @@ describe("Claude subscriber credits", () => {
     expect(response.headers.get("x-9router-serving-provider")).toBe("anthropic");
     expect(await response.text()).toBe(keys[1].id);
   });
-  it("honors short capacity limits while peers can serve Fable and promotes cooling keys on full fallback", async () => {
+  it("uses OAuth during a full rate limit and returns to the API at the provider's reset", async () => {
     await saveClaudeCreditLink(link);
     const model = "claude-fable-5-2", now = Date.now(), until = now + 120_000;
     const revision = (await eligibleClaudeCreditKeys([key])).get(key.id);
     await noteClaudeCreditCapacity(key.id, revision, model, { status: 429, error: "rate limit", resetsAtMs: until }, now);
-    expect((await eligibleClaudeCreditKeys([key], now, { model })).size).toBe(0);
-    expect((await eligibleClaudeCreditKeys([key], until, { model })).size).toBe(1);
-    expect(await claimClaudeCreditProbe(until)).toBeNull();
-    await suspendClaudeCreditCapacity("claude-fable-5-1", new Map(), now + 20);
+    await noteClaudeCreditCapacity(key.id, revision, model, { status: 429, error: "rate limit", resetsAtMs: now + 50_000 }, now + 10);
+    const route = time => routeClaudeCredits(async (provider, outcome) => {
+      if (provider === "claude") return new Response("subscription");
+      if ((await eligibleClaudeCreditKeys([key], time, { model })).size) return new Response("API");
+      outcome.canFallback = true;
+      return new Response(null, { status: 503 });
+    });
+    expect((await route(until - 1)).headers.get("x-9router-serving-provider")).toBe("claude");
     expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({ status: "cooldown", retryAt: null });
-    await suspendClaudeCreditCapacity(model, new Map(), now + 30);
-    expect((await eligibleClaudeCreditKeys([key], until, { model })).size).toBe(0);
-    expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({
-      status: "offline", offlineReason: "capacity", retryAt: new Date(now + CREDIT_RECHECK_MS).toISOString() });
+    expect((await route(until)).headers.get("x-9router-serving-provider")).toBe("anthropic");
+    expect(await claimClaudeCreditProbe(until)).toBeNull();
+  });
+  it("rechecks an old seven-day capacity hold once and respects each probe result", async () => {
+    await saveClaudeCreditLink(link);
+    const now = Date.now(), until = now + 120_000;
+    const revision = (await eligibleClaudeCreditKeys([key])).get(key.id);
+    await suspendClaudeCredits(key.id, revision, "capacity", now - 3600_000);
+    const claim = await claimClaudeCreditProbe(now);
+    expect(claim.keyId).toBe(key.id);
+    expect(await claimClaudeCreditProbe(now + 1)).toBeNull();
+    await finishClaudeCreditProbe(claim, { ok: false, status: 429, reason: "capacity", resetsAtMs: until }, now + 2);
+    expect(await claimClaudeCreditProbe(until - 1)).toBeNull();
+    const retry = await claimClaudeCreditProbe(until);
+    await finishClaudeCreditProbe(retry, { ok: false, status: 400, reason: "balance" }, until + 1);
+    expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({ status: "offline", offlineReason: "balance",
+      retryAt: new Date(until + 1 + CREDIT_RECHECK_MS).toISOString() });
   });
   it("uses only authenticated model discovery to validate a key", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ data: [] })).mockResolvedValueOnce(new Response(null,{status:429}));

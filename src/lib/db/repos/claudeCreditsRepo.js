@@ -38,6 +38,13 @@ function setOffline(link, reason, since) {
 // Old links recorded only a six-hour retry time. Keep the original failure
 // time when converting them to the weekly schedule.
 function normalizeRecovery(link, now) {
+  // The previous release parked rate-limited keys for a week when the pool fell
+  // back to OAuth. Schedule one real recovery probe for each unverified hold.
+  if (link.offlineReason === "capacity" && Date.parse(link.retryAt) > now &&
+      !(Date.parse(link.lastProbeAt) >= Date.parse(link.offlineAt))) {
+    link.retryAt = new Date(now).toISOString();
+    return true;
+  }
   if (link.offlineAt) return false;
   if (link.retryAt) {
     const since = Date.parse(link.retryAt) - LEGACY_CREDIT_RECHECK_MS;
@@ -165,23 +172,10 @@ export async function noteClaudeCreditCapacity(keyId, revision, model, result, n
     const link = read(db, keyId);
     if (!link || link.revision !== revision || link.retryAt) return;
     const retry = checkFallbackError(result.status, result.error, link.capacity?.level || 0, "anthropic");
-    link.capacity = { model, since: now, until: result.resetsAtMs > now ? result.resetsAtMs : now + retry.cooldownMs,
-      level: retry.newBackoffLevel ?? 0 };
+    const priorUntil = link.capacity?.model === model ? link.capacity.until : 0;
+    const retryAt = result.resetsAtMs > now ? result.resetsAtMs : now + retry.cooldownMs;
+    link.capacity = { model, until: Math.max(priorUntil, retryAt), level: retry.newBackoffLevel ?? 0 };
     write(db, keyId, link);
-  });
-}
-
-// Only promote observed capacity failures when Fable actually needs OAuth.
-// A key already cooling down from the preceding request also belongs to that set.
-export async function suspendClaudeCreditCapacity(model, attempted = new Map(), now = Date.now()) {
-  const db = await getAdapter();
-  db.transaction(() => {
-    for (const row of db.all("SELECT key,value FROM kv WHERE scope=? AND json_extract(value,'$.capacity.model')=?", [SCOPE, model])) {
-      const link = JSON.parse(row.value);
-      if (link.retryAt || (link.capacity.until <= now && attempted.get(row.key) !== link.revision) || !activeKey(db, row.key, link)) continue;
-      setOffline(link, "capacity", link.capacity.since);
-      write(db, row.key, link);
-    }
   });
 }
 
@@ -224,7 +218,11 @@ export async function finishClaudeCreditProbe(claim, result, now = Date.now()) {
       link.offlineAt = null;
       link.offlineReason = null;
       link.revision = randomUUID();
+    } else if (result.reason === "capacity") {
+      // The next scan can retry a temporarily throttled health check.
+      link.retryAt = new Date(Math.max(now + CREDIT_PROBE.tickMs, result.resetsAtMs || 0)).toISOString();
     } else {
+      if (result.reason === "balance" || result.reason === "credentials") link.offlineReason = result.reason;
       link.retryAt = new Date(now + CREDIT_RECHECK_MS).toISOString();
     }
     write(db, claim.keyId, link);

@@ -8,7 +8,7 @@ vi.mock("@/lib/db/repos/claudeCreditsRepo.js", () => ({
   hasClaudeCreditLinks: async () => fx.creditLinked,
   eligibleClaudeCreditKeys: async () => new Map(fx.creditBlocked ? [] : [["grant-key", "revision"]]),
   suspendClaudeCredits: async () => { fx.creditBlocked = true; },
-  suspendClaudeCreditCapacity: async () => {},
+  noteClaudeCreditCapacity: async () => {},
 }));
 vi.mock("../../open-sse/services/usage/claude.js", () => ({ getClaudeUsage: async () => fx.usage }));
 vi.mock("@/lib/localDb", () => ({
