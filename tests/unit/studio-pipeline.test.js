@@ -4,7 +4,8 @@ import * as speedHealth from "@/lib/studio/ultrafastHealth.js";
 import * as quotaReserve from "@/lib/studio/codexQuotaReserve.js";
 import { CODEX_TURN_STATE_HEADER } from "../../open-sse/config/studioControls.js";
 const fx = vi.hoisted(() => ({ accounts: [], sent: [], events: [], failFirst: false, reportedTier: null, usage: null, realCodex: false }));
-vi.mock("@/lib/db/repos/claudeCreditsRepo.js", () => ({
+vi.mock("@/lib/db/repos/claudeCreditsRepo.js", async importOriginal => ({
+  ...await importOriginal(),
   hasClaudeCreditLinks: async () => fx.creditLinked,
   eligibleClaudeCreditKeys: async () => new Map(fx.creditBlocked ? [] : [["grant-key", "revision"]]),
   suspendClaudeCredits: async () => { fx.creditBlocked = true; },
