@@ -1,3 +1,4 @@
+import { codexReauthorize } from "@/lib/oauth/codexReauthorize";
 import { generateAuthData, exchangeTokens } from "@/lib/oauth/providers";
 import { CLAUDE_CONFIG } from "@/lib/oauth/constants/oauth";
 import { getProviderConnectionById, claudeLoginEmail, replaceClaudeLogin } from "@/lib/db/repos/connectionsRepo";
@@ -37,10 +38,11 @@ export async function POST(request, { params }) {
   if (!["start", "complete"].includes(body?.action)) return fail("Unknown login action.", 400);
   const connection = await getProviderConnectionById(id);
   if (!connection) return fail("Connection not found.", 404);
-  if (connection.provider !== "claude" || connection.authType !== "oauth") return fail("Select a Claude Code OAuth connection.", 400);
+  if (connection.authType !== "oauth" || !["claude", "codex"].includes(connection.provider)) return fail("Select a Claude Code or Codex OAuth connection.", 400);
+  const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData);
+  if (connection.provider === "codex") return codexReauthorize(connection, body, proxy);
   const now = Date.now();
   for (const [state, attempt] of attempts) if (attempt.expiresAt <= now) attempts.delete(state);
-  const proxy = await resolveConnectionProxyConfig(connection.providerSpecificData);
 
   if (body.action === "start") {
     let email = claudeLoginEmail(connection);

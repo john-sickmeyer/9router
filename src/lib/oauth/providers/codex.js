@@ -1,3 +1,4 @@
+import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { CODEX_CONFIG } from "../constants/oauth.js";
 import { extractCodexAccountInfo, extractEmailFromAccessToken } from "../providerHelpers.js";
 
@@ -22,8 +23,8 @@ const codex = {
       .join("&");
     return `${config.authorizeUrl}?${queryString}`;
   },
-  exchangeToken: async (config, code, redirectUri, codeVerifier) => {
-    const response = await fetch(config.tokenUrl, {
+  exchangeToken: async (config, code, redirectUri, codeVerifier, _state, options = {}) => {
+    const request = {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -36,7 +37,10 @@ const codex = {
         redirect_uri: redirectUri,
         code_verifier: codeVerifier,
       }),
-    });
+    };
+    const response = options.proxy
+      ? await proxyAwareFetch(config.tokenUrl, { ...request, redirect: "error", signal: AbortSignal.timeout(15000) }, options.proxy)
+      : await fetch(config.tokenUrl, request);
 
     if (!response.ok) {
       const error = await response.text();

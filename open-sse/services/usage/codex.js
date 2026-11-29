@@ -130,6 +130,7 @@ export async function getCodexUsage(accessToken, proxyOptions = null, options = 
     }, proxyOptions);
 
     if (!response.ok) {
+      if (response.status === 401) return { authRejected: true, message: "OpenAI rejected the saved Codex login (401)." };
       return { message: `Codex connected. Usage API temporarily unavailable (${response.status}).` };
     }
 

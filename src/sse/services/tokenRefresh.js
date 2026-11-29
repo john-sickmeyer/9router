@@ -242,7 +242,7 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
     const credsRefreshMs = Date.parse(creds.lastRefreshAt || "");
     const dbIsNewer = Number.isFinite(latestRefreshMs)
       && (!Number.isFinite(credsRefreshMs) || latestRefreshMs > credsRefreshMs);
-    if ((dbIsNewer || provider === "claude") && latest?.refreshToken && latest.refreshToken !== creds.refreshToken) {
+    if ((dbIsNewer || ["claude", "codex"].includes(provider)) && latest?.refreshToken && latest.refreshToken !== creds.refreshToken) {
       creds = {
         ...creds,
         refreshToken: latest.refreshToken,
@@ -276,7 +276,7 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
       };
 
       // Persist to DB (non-blocking path continues below)
-      const guard = provider === "claude" ? { ifUnchanged: { refreshToken: creds.refreshToken } } : undefined;
+      const guard = ["claude", "codex"].includes(provider) ? { ifUnchanged: { refreshToken: creds.refreshToken } } : undefined;
       const saved = await updateProviderCredentials(creds.connectionId, mergedCreds, guard);
       if (guard && !saved && creds.connectionId) {
         const current = await getProviderConnectionById(creds.connectionId);

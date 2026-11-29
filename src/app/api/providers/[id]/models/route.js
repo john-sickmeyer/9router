@@ -145,14 +145,20 @@ const buildOAuthResolver = ({ refreshFn, fetchFn, parseFn, errorLabel }) => asyn
     if (!response.ok && (response.status === 401 || response.status === 403) && refreshToken) {
       const refreshed = await refreshFn(connection);
       if (refreshed?.accessToken) {
-        await updateProviderCredentials(connection.id, {
+        const saved = await updateProviderCredentials(connection.id, {
           accessToken: refreshed.accessToken,
           refreshToken: refreshed.refreshToken || refreshToken,
           expiresIn: refreshed.expiresIn,
-        });
-        connection.accessToken = refreshed.accessToken;
-        if (refreshed.refreshToken) connection.refreshToken = refreshed.refreshToken;
-        response = await fetchFn(refreshed.accessToken, connection);
+        }, connection.provider === "codex" ? { ifUnchanged: { refreshToken } } : undefined);
+        if (connection.provider === "codex" && !saved) {
+          const latest = await getProviderConnectionById(connection.id);
+          if (!latest?.accessToken) return { error: "Connection no longer exists", status: 404 };
+          response = await fetchFn(latest.accessToken, latest);
+        } else {
+          connection.accessToken = refreshed.accessToken;
+          if (refreshed.refreshToken) connection.refreshToken = refreshed.refreshToken;
+          response = await fetchFn(refreshed.accessToken, connection);
+        }
       }
     }
     if (response.ok) {

@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import ProviderIcon from "@/shared/components/ProviderIcon";
-import ClaudeReauthorizeModal from "@/shared/components/ClaudeReauthorizeModal";
+import ConnectionReauthorizeModal from "@/shared/components/ConnectionReauthorizeModal";
 import QuotaTable from "./QuotaTable";
 import CodexSpeedHealth, { useCodexSpeedHealth } from "./CodexSpeedHealth";
 import Toggle from "@/shared/components/Toggle";
@@ -1310,7 +1310,7 @@ export default function ProviderLimits() {
                         </span>
                       </button>
                     </Tooltip>
-                    {conn.provider === "claude" && conn.authType === "oauth" && (
+                    {["claude", "codex"].includes(conn.provider) && conn.authType === "oauth" && (
                       <button type="button" disabled={rowBusy} onClick={() => setReauthorizeConnection(conn)}
                         className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-primary hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50">
                         <span aria-hidden="true" className="material-symbols-outlined text-[16px]">login</span>
@@ -1687,10 +1687,10 @@ export default function ProviderLimits() {
       )}
 
       {reauthorizeConnection && (
-        <ClaudeReauthorizeModal key={reauthorizeConnection.id} connection={reauthorizeConnection}
+        <ConnectionReauthorizeModal key={reauthorizeConnection.id} connection={reauthorizeConnection}
           onClose={() => setReauthorizeConnection(null)}
           onAuthorized={async id => {
-            const quota = await refreshProvider(id, "claude");
+            const quota = await refreshProvider(id, reauthorizeConnection.provider);
             await fetchConnections();
             return quota;
           }}

@@ -14,6 +14,11 @@ import { isLeaseConnection } from "open-sse/services/minimaxCodeLease.js";
 
 // Detect auth-expired messages returned by usage providers instead of throwing
 const AUTH_EXPIRED_PATTERNS = ["expired", "authentication", "unauthorized", "401", "re-authorize"];
+function loginRequired(provider) {
+  const service = provider === "codex" ? "OpenAI" : "Claude";
+  return Object.assign(new Error(service + " rejected this saved login. Select Reauthorize on this connection to sign in again."),
+    { code: provider + "_reauthorization_required" });
+}
 function isAuthExpiredMessage(usage) {
   if (!usage?.message) return false;
   const msg = usage.message.toLowerCase();
@@ -59,14 +64,12 @@ export async function refreshAndUpdateCredentials(connection, force = false, pro
 
   // Refresh token reused/invalidated — token family is revoked; do not continue with the dead token.
   if (refreshResult && isUnrecoverableRefreshError(refreshResult)) {
-    if (connection.provider === "claude") {
+    if (["claude", "codex"].includes(connection.provider)) {
       const current = await getProviderConnectionById(connection.id);
       if (current?.refreshToken && current.refreshToken !== connection.refreshToken) return { connection: current, refreshed: true };
       // A proactive refresh can be rejected while the access token still works.
       if (!force && Date.parse(connection.expiresAt) > Date.now()) return { connection, refreshed: false };
-      const error = new Error("Claude rejected this saved login. Select Reauthorize on this connection to sign in again.");
-      error.code = "claude_reauthorization_required";
-      throw error;
+      throw loginRequired(connection.provider);
     }
     throw new Error("Refresh token invalid or reused. Please re-authorize the connection.");
   }
@@ -125,8 +128,8 @@ export async function refreshAndUpdateCredentials(connection, force = false, pro
   }
 
   // Update database
-  if (connection.provider === "claude") {
-    updateData.lastRefreshAt = now;
+  if (["claude", "codex"].includes(connection.provider)) {
+    updateData.lastRefreshAt = updateData.lastRefreshAt || now;
     const saved = await updateProviderConnection(connection.id, updateData, { ifUnchanged: { refreshToken: credentials.refreshToken } });
     if (!saved) throw new Error("Connection no longer exists.");
     return { connection: saved, refreshed: true };
@@ -193,7 +196,7 @@ export async function GET(request, { params }) {
         const result = await refreshAndUpdateCredentials(connection, false, proxyOptions);
         connection = result.connection;
       } catch (refreshError) {
-        if (refreshError.code === "claude_reauthorization_required") {
+        if (["claude_reauthorization_required", "codex_reauthorization_required"].includes(refreshError.code)) {
           return Response.json({ error: refreshError.message, code: refreshError.code }, { status: 401 });
         }
         console.error("[Usage API] Credential refresh failed:", refreshError);
@@ -215,13 +218,17 @@ export async function GET(request, { params }) {
         connection = retryResult.connection;
         usage = await getUsageForProvider(connection, proxyOptions, { force });
       } catch (retryError) {
-        if (retryError.code === "claude_reauthorization_required") {
+        if (["claude_reauthorization_required", "codex_reauthorization_required"].includes(retryError.code)) {
           return Response.json({ error: retryError.message, code: retryError.code }, { status: 401 });
         }
         console.warn(`[Usage] ${connection.provider}: force refresh failed: ${retryError.message}`);
       }
     }
 
+    if (connection.provider === "codex" && usage.authRejected && !connection.refreshToken) {
+      const error = loginRequired("codex");
+      return Response.json({ error: error.message, code: error.code }, { status: 401 });
+    }
     if (connection.provider === "codex") {
       await reconcileCodexQuota(connection, usage);
       await saveReserve(connection, usage.quotaReserve, "usage", observedAt);

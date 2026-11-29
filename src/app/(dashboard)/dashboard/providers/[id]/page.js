@@ -19,7 +19,7 @@ import ModelRow from "./ModelRow";
 import PassthroughModelsSection from "./PassthroughModelsSection";
 import CompatibleModelsSection from "./CompatibleModelsSection";
 import ConnectionRow from "./ConnectionRow";
-import ClaudeReauthorizeModal from "@/shared/components/ClaudeReauthorizeModal";
+import ConnectionReauthorizeModal from "@/shared/components/ConnectionReauthorizeModal";
 import AddApiKeyModal from "./AddApiKeyModal";
 import EditCompatibleNodeModal from "./EditCompatibleNodeModal";
 import AddCustomModelModal from "./AddCustomModelModal";
@@ -1077,7 +1077,7 @@ export default function ProviderDetailPage() {
             <div className="flex-1 min-w-0">
               <ConnectionRow
                 connection={conn}
-                onReauthorize={providerId === "claude" && conn.authType === "oauth" ? () => setReauthorizeConnection(conn) : undefined}
+                onReauthorize={["claude", "codex"].includes(providerId) && conn.authType === "oauth" ? () => setReauthorizeConnection(conn) : undefined}
                 proxyPools={proxyPools}
                 isOAuth={isOAuth}
                 isFirst={index === 0}
@@ -1930,7 +1930,7 @@ export default function ProviderDetailPage() {
 
       {/* Xiaomi Desktop: auto-import local credentials modal */}
       {reauthorizeConnection && (
-        <ClaudeReauthorizeModal key={reauthorizeConnection.id} connection={reauthorizeConnection}
+        <ConnectionReauthorizeModal key={reauthorizeConnection.id} connection={reauthorizeConnection}
           onClose={() => setReauthorizeConnection(null)}
           onAuthorized={async (id) => {
             const response = await fetch("/api/usage/" + encodeURIComponent(id) + "?force=1");

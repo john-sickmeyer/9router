@@ -1056,7 +1056,7 @@ export async function testSingleConnection(id) {
     }
   }
 
-  const updated = connection.provider === "claude"
+  const updated = ["claude", "codex"].includes(connection.provider)
     ? await updateProviderConnection(id, updateData, { ifUnchanged: { refreshToken: connection.refreshToken } })
     : await updateProviderConnection(id, updateData);
   const retryAfter = getEarliestModelLockUntil(updated);

@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
+import { decodeJwtPayload, extractCodexAccountInfo } from "../../oauth/providerHelpers.js";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { speedOwner, SPEED_HEALTH_SCOPE, speedHealthKey } from "open-sse/services/ultrafastPolicy.js";
@@ -129,11 +130,77 @@ export async function getProviderConnectionById(id) {
   return rowToConn(row);
 }
 
-// Older Claude connections often have only an operator-entered email in the name.
-export function claudeLoginEmail(connection) {
+// Older OAuth connections sometimes have only an email in the display name.
+export function oauthLoginEmail(connection) {
   const label = [connection.email, connection.name, connection.displayName]
     .find(value => typeof value === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()));
   return label?.trim().toLowerCase() || null;
+}
+
+export const claudeLoginEmail = oauthLoginEmail;
+
+function clearCredentialError(existing, updated, now) {
+  if (Number(existing.errorCode) !== 401 && existing.testStatus !== "expired") return;
+  const held = Date.parse(existing.rateLimitedUntil) > now.getTime()
+    || Object.entries(existing).some(([key, value]) => key.startsWith(MODEL_LOCK_PREFIX) && Date.parse(value) > now.getTime());
+  Object.assign(updated, { testStatus: held ? "unavailable" : "active", lastError: null, lastErrorAt: null, errorCode: null });
+  if (!held) updated.backoffLevel = 0;
+}
+
+export function codexLoginIdentity(connection) {
+  const settings = connection.providerSpecificData || {};
+  const id = extractCodexAccountInfo(connection.idToken);
+  const access = extractCodexAccountInfo(connection.accessToken);
+  const claims = decodeJwtPayload(connection.idToken) || {};
+  const accessClaims = decodeJwtPayload(connection.accessToken) || {};
+  const auth = "https://api.openai.com/auth";
+  const profile = "https://api.openai.com/profile";
+  return {
+    email: oauthLoginEmail({ email: id.email || access.email || accessClaims[profile]?.email }) || oauthLoginEmail(connection),
+    accountId: settings.chatgptAccountId || id.chatgptAccountId || access.chatgptAccountId || null,
+    userId: claims[auth]?.chatgpt_user_id || accessClaims[auth]?.chatgpt_user_id || null,
+  };
+}
+
+export async function replaceCodexLogin(id, attempt, tokens) {
+  const db = await getAdapter();
+  const verified = codexLoginIdentity(tokens);
+  const conflict = message => Object.assign(new Error(message), { code: "CODEX_LOGIN_CONFLICT" });
+  return db.transaction(() => {
+    const existing = rowToConn(db.get("SELECT * FROM providerConnections WHERE id=?", [id]));
+    if (existing?.provider !== "codex" || existing.authType !== "oauth") return null;
+    const settings = existing.providerSpecificData || {};
+    if ((settings.codexReauthorizedAt || null) !== attempt.previousLoginAt) {
+      throw conflict("This connection already has a newer login. Refresh the page to see it.");
+    }
+    const current = codexLoginIdentity(existing);
+    const expectedEmail = current.email || attempt.email;
+    const expectedAccount = current.accountId || attempt.accountId;
+    const expectedUser = current.userId || attempt.userId;
+    if (!verified.email || !verified.accountId || (!expectedEmail && !expectedUser && !expectedAccount)
+      || (expectedEmail && expectedEmail !== verified.email)
+      || (expectedAccount && expectedAccount !== verified.accountId)
+      || (expectedUser && expectedUser !== verified.userId)) {
+      throw conflict("This OpenAI login belongs to a different account or workspace. Sign in with the account shown.");
+    }
+    if (!current.email && !current.userId && !current.accountId) {
+      const others = db.all("SELECT * FROM providerConnections WHERE provider='codex' AND authType='oauth' AND id<>?", [id]);
+      if (others.map(rowToConn).map(codexLoginIdentity).some(other => other.email === verified.email && other.accountId === verified.accountId)) {
+        throw conflict("This OpenAI account already belongs to another connection.");
+      }
+    }
+    const now = new Date();
+    const at = now.toISOString();
+    const updated = { ...existing, email: verified.email, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken,
+      idToken: tokens.idToken, expiresIn: tokens.expiresIn, expiresAt: new Date(now.getTime() + tokens.expiresIn * 1000).toISOString(),
+      lastRefreshAt: at, updatedAt: at, providerSpecificData: { ...settings,
+        ...(tokens.providerSpecificData?.chatgptPlanType ? { chatgptPlanType: tokens.providerSpecificData.chatgptPlanType } : {}),
+        chatgptAccountId: verified.accountId, codexReauthorizedAt: at },
+    };
+    clearCredentialError(existing, updated, now);
+    upsert(db, updated);
+    return { id, email: verified.email };
+  });
 }
 
 export async function replaceClaudeLogin(id, attempt, account, tokens) {
@@ -173,12 +240,7 @@ export async function replaceClaudeLogin(id, attempt, account, tokens) {
     };
     // A credential check establishes identity. Independent model quota holds
     // survive even when a later 401 became the account's most recent error.
-    if (Number(existing.errorCode) === 401 || existing.testStatus === "expired") {
-      const held = Date.parse(existing.rateLimitedUntil) > now.getTime()
-        || Object.entries(existing).some(([key, value]) => key.startsWith(MODEL_LOCK_PREFIX) && Date.parse(value) > now.getTime());
-      Object.assign(updated, { testStatus: held ? "unavailable" : "active", lastError: null, lastErrorAt: null, errorCode: null });
-      if (!held) updated.backoffLevel = 0;
-    }
+    clearCredentialError(existing, updated, now);
     upsert(db, updated);
     return { id, email: updated.email };
   });

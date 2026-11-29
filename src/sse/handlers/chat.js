@@ -422,7 +422,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const providerThinking = (chatSettings.providerThinking || {})[creditAttempt ? "claude" : provider] || null;
     let result;
     try {
-    const refreshGuard = provider === "claude" ? { ifUnchanged: { refreshToken: credentials.refreshToken } } : undefined;
+    const refreshGuard = ["claude", "codex"].includes(provider) ? { ifUnchanged: { refreshToken: refreshedCredentials.refreshToken } } : undefined;
     result = await handleChatCore({
       body: { ...structuredClone(body), model: `${provider}/${model}` },
       modelInfo: { provider, model },
