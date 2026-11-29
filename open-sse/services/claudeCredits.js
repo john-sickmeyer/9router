@@ -180,8 +180,12 @@ export async function routeClaudeCredits(run, signal) {
       return unavailableResponse(429, "No linked Anthropic API key or Claude subscription can serve this Fable request yet.",
         retryAt, formatRetryAfter(retryAt), { "x-9router-route-policy": route.policy, "x-9router-request-id": route.requestId });
     }
+    // After both pools refuse a turn, distribute the waiters over their own
+    // funded keys. An earlier subscription or the overall deadline still wins.
+    const wakeAt = api.sessionRetryAt > now && api.sessionRetryAt <= deadline
+      ? Math.min(api.sessionRetryAt, subscription.retryAt || Infinity) : retryAt;
     try {
-      await delay(Math.max(1, retryAt - now), undefined, { signal });
+      await delay(Math.max(1, wakeAt - now), undefined, { signal });
     } catch (error) {
       if (signal?.aborted) return errorResponse(499, "Request aborted");
       throw error;

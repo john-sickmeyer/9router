@@ -7,7 +7,7 @@ import { classifyOpenaiFailure } from "open-sse/services/openaiPlatform.js";
 import { blockOpenaiBilling, releaseBillingRetry } from "@/lib/studio/openaiBilling.js";
 import { isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
 import { routeClaudeCredits, claudeCreditFailure, canUseClaudeCredits, isFableCreditModel } from "open-sse/services/claudeCredits.js";
-import { claudeCreditSessionKey, hasClaudeCreditLinks, noteClaudeCreditCapacity, suspendClaudeCredits } from "@/lib/db/repos/claudeCreditsRepo.js";
+import { claudeCreditSessionKey, confirmClaudeCreditTrial, hasClaudeCreditLinks, noteClaudeCreditCapacity, settleClaudeCreditSession, suspendClaudeCredits } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { routeOpenaiPool } from "../services/openaiPool.js";
 import { recordControl, isControlDraining } from "@/lib/studio/audit.js";
 
@@ -354,6 +354,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       creditStage: poolOutcome?.stage?.creditStage, speedStage: poolOutcome?.stage?.speedStage,
     });
 
+    if (credentials?.retrySelection) continue;
     if (credentials?.quotaReserveUnavailable) {
       if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.reason = "codex-quota-reserve"; }
       return errorResponse(503, credentials.lastError, {
@@ -376,6 +377,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       if (poolOutcome?.policy === "claude-api-first") {
         poolOutcome.exhausted = true;
         poolOutcome.retryAt = Date.parse(credentials?.retryAfter);
+        poolOutcome.sessionRetryAt = Date.parse(credentials?.sessionRetryAt);
       }
       // A stage with no account to try should not mask an earlier, more useful failure.
       if (poolOutcome && !excludeConnectionIds.size && (!credentials || credentials.stageReason === "api-paid-usage-unavailable")) poolOutcome.empty = true;
@@ -497,6 +499,11 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       releaseBillingRetry(credentials.connectionId);
       if (requestControls) await recordControl({ requestId: controlRequestId, connectionId: credentials.connectionId, provider, model, state: "failed", error: "Request preparation failed" });
       return errorResponse(HTTP_STATUS.BAD_GATEWAY, "Failed to prepare provider request");
+    } finally {
+      try {
+        if (credentials.claudeSessionAttempt) await settleClaudeCreditSession(poolOutcome.creditSessionKey, credentials.claudeSessionAttempt, result?.success === true);
+        if (result?.success && credentials.claudeCreditTrial) await confirmClaudeCreditTrial(credentials.connectionId, credentials.claudeCreditRevision, credentials.claudeCreditTrial);
+      } catch { log.warn("AUTH", "Could not save the confirmed Fable API route"); }
     }
 
     // Some upstream preparation failures return early instead of throwing.

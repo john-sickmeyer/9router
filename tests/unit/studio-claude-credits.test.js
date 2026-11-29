@@ -1,14 +1,15 @@
 import { beforeEach, afterAll, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { canUseClaudeCredits, claudeCreditFailure, routeClaudeCredits, validateAnthropicKey } from "../../open-sse/services/claudeCredits.js";
-import { CREDIT_PROBE, CREDIT_RECHECK_MS, FABLE_POOL_WAIT_MS, LEGACY_CREDIT_RECHECK_MS } from "../../open-sse/config/claudeCredits.js";
+import { CREDIT_PROBE, CREDIT_RECHECK_MS, FABLE_CAPACITY_TRIAL_MS, FABLE_POOL_WAIT_MS, LEGACY_CREDIT_RECHECK_MS } from "../../open-sse/config/claudeCredits.js";
 import { MEMORY_CONFIG } from "../../open-sse/config/runtimeConfig.js";
 import { extractClientSessionId } from "../../open-sse/utils/sessionManager.js";
 
 const { state } = vi.hoisted(() => ({ state: {} }));
 vi.mock("@/lib/db/driver.js", () => ({ getAdapter: async () => state.adapter }));
 const { saveClaudeCreditLink, eligibleClaudeCreditKeys, suspendClaudeCredits, debitClaudeCredit, claudeCreditDashboard,
-  claimClaudeCreditProbe, finishClaudeCreditProbe, noteClaudeCreditCapacity, assignClaudeCreditSession, claudeCreditSessionKey } =
+  claimClaudeCreditProbe, finishClaudeCreditProbe, noteClaudeCreditCapacity, assignClaudeCreditSession, claudeCreditSessionKey,
+  settleClaudeCreditSession, admitClaudeCreditAttempt, confirmClaudeCreditTrial } =
   await import("@/lib/db/repos/claudeCreditsRepo.js");
 const { runClaudeCreditRecovery } = await import("@/lib/studio/claudeCreditRecovery.js");
 
@@ -180,13 +181,77 @@ describe("Claude subscriber credits", () => {
     for (let i = 0; i < sessions.length; i++) {
       expect((await assignClaudeCreditSession([...keys].reverse(), sessions[i], now + 1)).id).toBe(picks[i].id);
     }
-    expect((await assignClaudeCreditSession(keys.slice(1), sessions[0], now + 2)).id).toBe("b");
-    expect((await assignClaudeCreditSession(keys.slice(1), sessions[3], now + 2)).id).toBe("c");
+    const alternate1 = await assignClaudeCreditSession(keys.slice(1), sessions[0], now + 2);
+    const alternate2 = await assignClaudeCreditSession(keys.slice(1), sessions[3], now + 2);
+    expect([alternate1.id, alternate2.id]).toEqual(["b", "c"]);
+    await settleClaudeCreditSession(sessions[0], alternate1.claudeSessionAttempt, true);
+    await settleClaudeCreditSession(sessions[3], alternate2.claudeSessionAttempt, true);
     const after = await Promise.all(sessions.map(s => assignClaudeCreditSession(keys, s, now + 3)));
     expect(after.map(c => c.id)).toEqual(["b", "b", "c", "c", "b", "c"]);
     expect((await assignClaudeCreditSession(keys, "new", now + 4)).id).toBe("a");
     await assignClaudeCreditSession(keys, "later", now + MEMORY_CONFIG.sessionTtlMs + 10);
     expect(db.all("SELECT key FROM kv WHERE scope=?", ["studioClaudeCreditSessions"])).toEqual([{ key: "later" }]);
+  });
+  it("keeps each existing cache owner through a total refusal and ignores out-of-order responses", async () => {
+    const keys = ["a","b","c"].map(id => ({id}));
+    const owners = await Promise.all(keys.map((_,i) => assignClaudeCreditSession(keys, String(i))));
+    for (let i=0; i<keys.length; i++) {
+      for (const alternative of keys.filter(k=>k.id!==owners[i].id)) {
+        const tryKey = await assignClaudeCreditSession([alternative], String(i));
+        await settleClaudeCreditSession(String(i), tryKey.claudeSessionAttempt, false);
+      }
+      expect((await assignClaudeCreditSession(keys, String(i), Date.now(), true)).id).toBe(owners[i].id);
+    }
+    const stale = await assignClaudeCreditSession([keys[1]], "0");
+    const latest = await assignClaudeCreditSession([keys[2]], "0");
+    await settleClaudeCreditSession("0", latest.claudeSessionAttempt, true);
+    await settleClaudeCreditSession("0", stale.claudeSessionAttempt, true);
+    expect((await assignClaudeCreditSession(keys, "0")).id).toBe("c");
+  });
+  it("migrates unverified assignments that were piled onto the last rejected key", async () => {
+    const keys = ["a","b","c"].map(id=>({id})), now = Date.now();
+    for (let i=0;i<6;i++) db.run("INSERT INTO kv VALUES(?,?,?)", ["studioClaudeCreditSessions",String(i),JSON.stringify({connectionId:"c",lastUsedAt:now})]);
+    const picks = await Promise.all(Array.from({length:6}, (_,i)=>assignClaudeCreditSession(keys,String(i),now+1)));
+    expect(keys.map(c=>picks.filter(p=>p.id===c.id).length)).toEqual([2,2,2]);
+  });
+  it("assigns separate standby keys when the sessions' original account has gone offline", async () => {
+    const original = {id:"a"}, survivors = [{id:"b"},{id:"c"}];
+    await assignClaudeCreditSession([original], "one");
+    await assignClaudeCreditSession([original], "two");
+    const waiting = await Promise.all(["one","two"].map(s=>assignClaudeCreditSession(survivors,s,Date.now(),true)));
+    expect(waiting.map(k=>k.id)).toEqual(["b","c"]);
+    for (const s of ["one","two"]) expect(JSON.parse(db.get("SELECT value FROM kv WHERE scope=? AND key=?",["studioClaudeCreditSessions",s]).value).connectionId).toBe("a");
+  });
+  it("admits one first retry per key and preserves a later provider refusal against an older success", async () => {
+    const now = Date.now(), model="claude-fable-5-2";
+    await saveClaudeCreditLink(link);
+    const rev = (await eligibleClaudeCreditKeys([key])).get(key.id);
+    expect(await admitClaudeCreditAttempt(key.id, rev, model, now)).toBeNull();
+    await noteClaudeCreditCapacity(key.id, rev, model, {status:429,resetsAtMs:now+1000}, now);
+    expect(await admitClaudeCreditAttempt(key.id, rev, model, now+999)).toBe(false);
+    const first = await admitClaudeCreditAttempt(key.id, rev, model, now+1000);
+    expect(typeof first).toBe("string");
+    expect(await admitClaudeCreditAttempt(key.id, rev, model, now+1001)).toBe(false);
+    const second = await admitClaudeCreditAttempt(key.id, rev, model, now+1000+FABLE_CAPACITY_TRIAL_MS);
+    await noteClaudeCreditCapacity(key.id, rev, model, {status:429,resetsAtMs:now+20000}, now+5000);
+    await confirmClaudeCreditTrial(key.id, rev, first);
+    await confirmClaudeCreditTrial(key.id, rev, second);
+    expect(await admitClaudeCreditAttempt(key.id, rev, model, now+19999)).toBe(false);
+    const third = await admitClaudeCreditAttempt(key.id, rev, model, now+20000);
+    await confirmClaudeCreditTrial(key.id, rev, third);
+    expect(await admitClaudeCreditAttempt(key.id, rev, model, now+20001)).toBeNull();
+  });
+  it("waits for the session's own short reset when all keys and subscriptions are unavailable", async () => {
+    const starts=[], now=Date.now();
+    const response=await routeClaudeCredits(async (provider,stage)=>{
+      starts.push(Date.now());
+      if (starts.length===3) return new Response("OK");
+      Object.assign(stage,{canFallback:true,exhausted:true,retryAt:provider==="anthropic"?now+5:now+2*FABLE_POOL_WAIT_MS});
+      if (provider==="anthropic") stage.sessionRetryAt=now+40;
+      return new Response(null,{status:503});
+    });
+    expect(response.status).toBe(200);
+    expect(starts[2]).toBeGreaterThanOrEqual(now+40);
   });
   it("scopes stable native session IDs to a gateway credential and ignores per-request and user IDs", () => {
     const sid = "12345678-1234-1234-1234-123456789abc";

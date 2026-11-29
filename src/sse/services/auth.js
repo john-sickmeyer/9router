@@ -1,7 +1,7 @@
 import { connectionSupportsControls, controlLockKey } from "open-sse/services/studioControls.js";
 import { isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
 import { isFableCreditModel } from "open-sse/services/claudeCredits.js";
-import { assignClaudeCreditSession, eligibleClaudeCreditKeys } from "@/lib/db/repos/claudeCreditsRepo.js";
+import { admitClaudeCreditAttempt, assignClaudeCreditSession, eligibleClaudeCreditKeys, settleClaudeCreditSession } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { billingUnavailable, claimBillingRetry } from "@/lib/studio/openaiBilling.js";
 import { getProviderConnections, getProviderConnectionById, validateApiKey, updateProviderConnection, getSettings, getProxyPools, getOpenaiCreditBalance } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
@@ -223,6 +223,14 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       }
       const earliest = expiries.sort()[0] || null;
       if (earliest) {
+        let sessionRetryAt;
+        if (creditCooldowns?.size && options.creditSessionKey) {
+          const cooling = lockedConns.filter(c => creditCooldowns.has(c.id));
+          if (cooling.length) {
+            const home = await assignClaudeCreditSession(cooling, options.creditSessionKey, Date.now(), true);
+            sessionRetryAt = lockTimes(home).filter(Boolean).sort().at(-1);
+          }
+        }
         const earliestConn = lockedConns.find(c => lockTimes(c).includes(earliest));
         const unavailableMessage = providerId === "claude"
           ? "All Claude accounts are at a usage limit or in cooldown for this model."
@@ -232,6 +240,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         return {
           allRateLimited: true,
           retryAfter: earliest,
+          sessionRetryAt,
           retryAfterHuman: formatRetryAfter(earliest),
           lastError: unavailableMessage,
           lastErrorCode: providerId === "claude" ? null : earliestConn?.errorCode || null
@@ -247,9 +256,15 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     const strategy = providerOverride.fallbackStrategy || settings.fallbackStrategy || "fill-first";
 
     let connection;
+    let claudeCreditTrial;
     // Pin to preferred connection if specified and available
     if (options.claudeCreditsOnly) {
       connection = await assignClaudeCreditSession(availableConnections, options.creditSessionKey);
+      claudeCreditTrial = await admitClaudeCreditAttempt(connection.id, claudeCreditKeys.get(connection.id), model);
+      if (claudeCreditTrial === false) {
+        await settleClaudeCreditSession(options.creditSessionKey, connection.claudeSessionAttempt, false);
+        return { retrySelection: true };
+      }
     } else if (preferredConnectionId) {
       connection = availableConnections.find((c) => c.id === preferredConnectionId);
       if (connection) {
@@ -329,6 +344,8 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       },
       connectionId: connection.id,
       claudeCreditRevision: claudeCreditKeys?.get(connection.id),
+      claudeCreditTrial,
+      claudeSessionAttempt: connection.claudeSessionAttempt,
       // Include current status for optimization check
       testStatus: connection.testStatus,
       lastError: connection.lastError,
