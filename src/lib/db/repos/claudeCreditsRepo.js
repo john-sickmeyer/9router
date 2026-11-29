@@ -81,6 +81,7 @@ export async function claudeCreditDashboard(connections) {
       expiresAt: link.estimateRetiredAt ? null : link.expiresAt, retryAt: link.retryAt,
       offlineAt: link.offlineAt ?? null, offlineReason: link.offlineReason ?? null,
       lastProbeAt: link.lastProbeAt ?? null, lastProbeStatus: link.lastProbeStatus ?? null,
+      lastProbeModel: link.lastProbeModel ?? null, lastProbeReason: link.lastProbeReason ?? null,
       spentUsd: link.spentUsd, unpriced: link.unpriced });
   }
   const identity = c => ({ id: c.id, name: c.email || c.name || c.id, active: c.isActive !== false });
@@ -119,8 +120,8 @@ export async function saveClaudeCreditLink(input) {
       normalizeRecovery(prior, Date.now());
       // Editing the estimate is independent of proving the credential recovered.
       Object.assign(link, { offlineAt: prior.offlineAt, offlineReason: prior.offlineReason, retryAt: prior.retryAt,
-        lastProbeAt: prior.lastProbeAt, lastProbeStatus: prior.lastProbeStatus, probeLeaseUntil: prior.probeLeaseUntil,
-        capacity: prior.capacity });
+        lastProbeAt: prior.lastProbeAt, lastProbeStatus: prior.lastProbeStatus, lastProbeModel: prior.lastProbeModel,
+        lastProbeReason: prior.lastProbeReason, probeLeaseUntil: prior.probeLeaseUntil, capacity: prior.capacity });
     }
     normalizeRecovery(link, Date.now());
     write(db, keyId, link);
@@ -212,6 +213,8 @@ export async function finishClaudeCreditProbe(claim, result, now = Date.now()) {
     delete link.probeLeaseUntil;
     link.lastProbeAt = new Date(now).toISOString();
     link.lastProbeStatus = result.status;
+    link.lastProbeModel = result.model ?? null;
+    link.lastProbeReason = result.reason ?? null;
     if (result.ok) {
       // A successful completion proves availability, but cannot price a renewed grant.
       if (link.balanceUsd != null && (link.offlineReason === "balance" || recordedLimit(link, now))) {

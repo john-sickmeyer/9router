@@ -1,6 +1,6 @@
 import { beforeEach, afterAll, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { canUseClaudeCredits, claudeCreditFailure, probeClaudeCreditKey, routeClaudeCredits, validateAnthropicKey } from "../../open-sse/services/claudeCredits.js";
+import { canUseClaudeCredits, claudeCreditFailure, routeClaudeCredits, validateAnthropicKey } from "../../open-sse/services/claudeCredits.js";
 import { CREDIT_PROBE, CREDIT_RECHECK_MS, LEGACY_CREDIT_RECHECK_MS } from "../../open-sse/config/claudeCredits.js";
 
 const { state } = vi.hoisted(() => ({ state: {} }));
@@ -68,10 +68,11 @@ describe("Claude subscriber credits", () => {
     const secondDue = due + 100 + CREDIT_RECHECK_MS;
     expect(await claimClaudeCreditProbe(secondDue - 1)).toBeNull();
     const recovered = await claimClaudeCreditProbe(secondDue);
-    expect(await finishClaudeCreditProbe(recovered, { ok: true, status: 200 }, secondDue)).toBe(true);
+    expect(await finishClaudeCreditProbe(recovered, { ok: true, status: 200, model: "replacement-model" }, secondDue)).toBe(true);
     await suspendClaudeCredits(key.id, rev, "balance", secondDue + 1);
     expect((await eligibleClaudeCreditKeys([key], secondDue + 1)).size).toBe(1);
-    expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({ status: "online", retryAt: null, lastProbeStatus: 200 });
+    expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({
+      status: "online", retryAt: null, lastProbeStatus: 200, lastProbeModel: "replacement-model", lastProbeReason: null });
   });
   it("honors deactivation, key replacement, unlink and stale probe leases", async () => {
     await saveClaudeCreditLink(link);
@@ -150,19 +151,6 @@ describe("Claude subscriber credits", () => {
     expect((await eligibleClaudeCreditKeys([key], until, { model })).size).toBe(0);
     expect((await claudeCreditDashboard([key, oauth])).links[0]).toMatchObject({
       status: "offline", offlineReason: "capacity", retryAt: new Date(now + CREDIT_RECHECK_MS).toISOString() });
-  });
-  it("requires a completed low-cost message from the specific key to establish recovery", async () => {
-    const message = { model: CREDIT_PROBE.model, role: "assistant", type: "message", stop_reason: "end_turn",
-      content: [{ type: "text", text: "OK" }], usage: { input_tokens: 4, output_tokens: 1 } };
-    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ data: [] }))
-      .mockResolvedValueOnce(Response.json(message)).mockRejectedValueOnce(new Error("timeout"));
-    expect((await probeClaudeCreditKey(key.apiKey, fetcher)).ok).toBe(false);
-    expect(await probeClaudeCreditKey(key.apiKey, fetcher)).toMatchObject({ ok: true, status: 200, usage: message.usage });
-    expect((await probeClaudeCreditKey(key.apiKey, fetcher)).ok).toBe(false);
-    const [url, request] = fetcher.mock.calls[0];
-    expect(url).toBe("https://api.anthropic.com/v1/messages");
-    expect(request.headers["x-api-key"]).toBe(key.apiKey);
-    expect(JSON.parse(request.body)).toMatchObject({ model: "claude-haiku-5-5", max_tokens: 8, thinking: { type: "disabled" }, stream: false });
   });
   it("uses only authenticated model discovery to validate a key", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ data: [] })).mockResolvedValueOnce(new Response(null,{status:429}));

@@ -3,12 +3,17 @@ import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
 import { splitControlModel } from "./studioControls.js";
 import { detectClientTool } from "../utils/clientDetector.js";
 
+function listModels(headers, signal, fetcher, limit, afterId) {
+  const url = new URL(ANTHROPIC_MODELS_URL);
+  url.searchParams.set("limit", limit);
+  if (afterId) url.searchParams.set("after_id", afterId);
+  return fetcher(url.toString(), { method: "GET", headers, redirect: "error", signal });
+}
+
 export async function validateAnthropicKey(key, fetcher = fetch) {
   try {
-    const response = await fetcher(ANTHROPIC_MODELS_URL, {
-      headers: { "x-api-key": key, "anthropic-version": ANTHROPIC_API_VERSION },
-      redirect: "error", signal: AbortSignal.timeout(10000),
-    });
+    const headers = { "x-api-key": key, "anthropic-version": ANTHROPIC_API_VERSION };
+    const response = await listModels(headers, AbortSignal.timeout(10000), fetcher, 1);
     if (!response.ok) return { valid: false, error: `Anthropic model discovery returned HTTP ${response.status}.` };
     if (!Array.isArray((await response.json()).data)) return { valid: false, error: "Unexpected Anthropic model list." };
     return { valid: true, error: null };
@@ -17,27 +22,95 @@ export async function validateAnthropicKey(key, fetcher = fetch) {
   }
 }
 
-// Model discovery succeeds even when an organization has run out of credit.
-// Keep this internal health request pinned to the key that failed.
-export async function probeClaudeCreditKey(apiKey, fetcher = fetch) {
-  try {
-    const response = await fetcher(ANTHROPIC_MESSAGES_URL, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(CREDIT_PROBE.timeoutMs),
-      headers: { "content-type": "application/json", "x-api-key": apiKey, "anthropic-version": ANTHROPIC_API_VERSION },
-      body: JSON.stringify({ model: CREDIT_PROBE.model, max_tokens: CREDIT_PROBE.maxTokens,
-        thinking: { type: "disabled" }, stream: false, messages: [{ role: "user", content: "Reply OK." }] }),
-    });
+async function discoverProbeModels(headers, signal, fetcher) {
+  const models = new Map();
+  const cursors = new Set();
+  let afterId;
+  do {
+    const response = await listModels(headers, signal, fetcher, CREDIT_PROBE.pageSize, afterId);
     if (!response.ok) {
       await response.body?.cancel();
-      return { ok: false, status: response.status };
+      return { models: [], status: response.status };
     }
-    const message = await response.json();
-    const ok = message.type === "message" && message.role === "assistant" && message.model === CREDIT_PROBE.model
-      && ["end_turn", "max_tokens"].includes(message.stop_reason)
-      && message.content?.some(block => block.type === "text" && block.text?.trim());
-    return { ok: Boolean(ok), status: response.status, usage: message.usage };
+    const page = await response.json();
+    if (!Array.isArray(page.data)) throw new Error("Invalid Anthropic model list");
+    for (const model of page.data) {
+      if (model?.lifecycle === "active" && CREDIT_PROBE.lines.includes(model.line) && typeof model.id === "string" && model.id) {
+        models.set(model.id, model);
+      }
+    }
+    if (!page.has_more) break;
+    afterId = page.last_id;
+    if (typeof afterId !== "string" || !afterId || cursors.has(afterId)) throw new Error("Invalid Anthropic model cursor");
+    cursors.add(afterId);
+  } while (!signal.aborted);
+  signal.throwIfAborted();
+  // Anthropic lists newest first. Keep that order within each official model line.
+  return { models: CREDIT_PROBE.lines.flatMap(line => [...models.values()].filter(model => model.line === line)), status: 200 };
+}
+
+function probeControls(capabilities) {
+  const types = capabilities?.thinking?.types;
+  const low = capabilities?.effort?.low?.supported === true;
+  const controls = low ? { output_config: { effort: "low" } } : {};
+  if (types?.disabled?.supported) controls.thinking = { type: "disabled" };
+  else if (low && types?.between_tools?.supported) controls.thinking = { type: "between_tools" };
+  else if (capabilities?.thinking?.supported && !low && types?.adaptive?.supported) return null;
+  return controls;
+}
+
+function modelRejected(status, error, model) {
+  if (status === 404 || status === 410) return true;
+  if (![400, 403, 422].includes(status)) return false;
+  const message = typeof error?.message === "string" ? error.message.toLowerCase() : "";
+  if (error?.type === "billing_error" || /credit balance|insufficient (?:funds|credits)|out of credits/.test(message)) return false;
+  const namesModel = /\bmodel\b/.test(message) || message.includes(model.toLowerCase());
+  if (namesModel && /not found|unknown model|not available|unavailable|unsupported|not supported|retir|deprecat|does not exist|access to|insufficient permission|permission to|not (?:authorized|allowed|enabled|permitted)/.test(message)) return true;
+  return status !== 403 && /\b(thinking|effort|max_tokens)\b/.test(message)
+    && /not support|unsupported|not allowed|invalid|must be|at least/.test(message);
+}
+
+// Listing the catalog does not exercise billing. Only a completed Messages
+// request using the same key can restore Fable admission.
+export async function probeClaudeCreditKey(apiKey, fetcher = fetch) {
+  const headers = { "x-api-key": apiKey, "anthropic-version": ANTHROPIC_API_VERSION };
+  const signal = AbortSignal.timeout(CREDIT_PROBE.timeoutMs);
+  let last = { ok: false, status: null, model: null, reason: "catalog" };
+  try {
+    const catalog = await discoverProbeModels(headers, signal, fetcher);
+    if (catalog.status !== 200) return { ...last, status: catalog.status };
+    last.reason = "no-suitable-model";
+    for (const model of catalog.models) {
+      const controls = probeControls(model.capabilities);
+      if (!controls) continue;
+      last = { ok: false, status: null, model: model.id, reason: "inference" };
+      const response = await fetcher(ANTHROPIC_MESSAGES_URL, {
+        method: "POST", redirect: "error", signal, headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ model: model.id, max_tokens: CREDIT_PROBE.maxTokens, ...controls,
+          stream: false, messages: [{ role: "user", content: "Reply OK." }] }),
+      });
+      last.status = response.status;
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        if (!modelRejected(response.status, error?.error, model.id)) return last;
+        last.reason = "model-unavailable";
+        continue;
+      }
+      const message = await response.json();
+      const hasText = Array.isArray(message.content) && message.content.some(block => block?.type === "text" && block.text?.trim());
+      // A model with required thinking can spend the entire tiny output budget
+      // before emitting text. Its metered, token-capped completion still proves inference.
+      const cappedOutput = message.stop_reason === "max_tokens" && Array.isArray(message.content)
+        && Number.isInteger(message.usage?.output_tokens) && message.usage.output_tokens > 0
+        && message.usage.output_tokens <= CREDIT_PROBE.maxTokens;
+      const ok = message.type === "message" && message.role === "assistant" && message.model === model.id
+        && ["end_turn", "max_tokens"].includes(message.stop_reason) && (hasText || cappedOutput);
+      return { ...last, model: typeof message.model === "string" && message.model ? message.model : model.id,
+        ok, reason: ok ? null : "incomplete-message", usage: message.usage };
+    }
+    return last;
   } catch {
-    return { ok: false, status: null };
+    return last;
   }
 }
 
