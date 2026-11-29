@@ -9,10 +9,15 @@ export function toProviderConnectionResponse(connection) {
   // The OpenAI billing admin key never leaves the server; expose only whether one is set.
   if (studioOpenaiAdmin?.key) safe.studioOpenaiAdmin = { configured: true, keyHint: studioOpenaiAdmin.keyHint || null };
 
-  if (!usesAwsCredentialForm(connection.provider) || !connection.providerSpecificData) {
+  if (!connection.providerSpecificData) {
     return safe;
   }
 
-  const { sessionToken, ...providerSpecificData } = connection.providerSpecificData;
+  // Credentials that live inside providerSpecificData must never reach the client.
+  const { sessionToken, opendesignControlKey, ...providerSpecificData } = connection.providerSpecificData;
+  if (!usesAwsCredentialForm(connection.provider) && opendesignControlKey === undefined) {
+    return safe;
+  }
+
   return { ...safe, providerSpecificData };
 }
