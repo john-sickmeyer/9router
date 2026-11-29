@@ -27,8 +27,9 @@ export async function runClaudeCreditRecovery({ claimNext = claimClaudeCreditPro
     } catch {
       result = { ok: false, status: null };
     }
-    if (result.usage) {
-      await recordUsage({ provider: "anthropic", model: CREDIT_PROBE.model, connectionId: claim.keyId,
+    if (result.model) runtime.lastProbeModel = result.model;
+    if (result.usage && result.model) {
+      await recordUsage({ provider: "anthropic", model: result.model, connectionId: claim.keyId,
         claudeCreditRevision: claim.revision, endpoint: "claude-credit-recovery", tokens: result.usage });
     }
     await finish(claim, result);
@@ -53,5 +54,6 @@ export function startClaudeCreditRecovery() {
 }
 
 export function claudeCreditRecoveryStatus() {
-  return { running: Boolean(runtime.timer), lastScanAt: runtime.lastScanAt, model: CREDIT_PROBE.model };
+  return { running: Boolean(runtime.timer), lastScanAt: runtime.lastScanAt, model: runtime.lastProbeModel ?? null,
+    modelSource: "anthropic-models-api", preferredLines: CREDIT_PROBE.lines };
 }

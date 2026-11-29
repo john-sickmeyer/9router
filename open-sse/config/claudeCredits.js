@@ -1,9 +1,10 @@
-export const ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models?limit=1";
+export const ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models";
 export const ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages";
 export const CREDIT_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
 export const LEGACY_CREDIT_RECHECK_MS = 6 * 60 * 60 * 1000;
 export const CREDIT_PROBE = Object.freeze({
-  model: "claude-haiku-5-5", maxTokens: 8, timeoutMs: 25_000, leaseMs: 120_000, tickMs: 60_000,
+  lines: Object.freeze(["haiku", "sonnet"]), pageSize: 100,
+  maxTokens: 8, timeoutMs: 25_000, leaseMs: 120_000, tickMs: 60_000,
 });
 
 // Match canonical Fable version IDs, including dated versions.
