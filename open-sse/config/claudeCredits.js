@@ -1,13 +1,14 @@
+import { API_RECOVERY_INTERVAL_MS, API_SESSION_ATTEMPT_MS, API_RECOVERY_TICK_MS, API_PROBE_LEASE_MS, API_PROBE_TIMEOUT_MS } from "./apiAvailability.js";
 export const ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models";
 export const ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages";
-export const CREDIT_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
+export const CREDIT_RECHECK_MS = API_RECOVERY_INTERVAL_MS;
 export const LEGACY_CREDIT_RECHECK_MS = 6 * 60 * 60 * 1000;
 // Keep the original request open across short input-token rate-limit windows.
-export const FABLE_POOL_WAIT_MS = 120_000;
+export const FABLE_POOL_WAIT_MS = API_SESSION_ATTEMPT_MS;
 export const FABLE_CAPACITY_TRIAL_MS = 3_000;
 export const CREDIT_PROBE = Object.freeze({
   lines: Object.freeze(["haiku", "sonnet"]), pageSize: 100,
-  maxTokens: 8, timeoutMs: 25_000, leaseMs: 120_000, tickMs: 60_000,
+  maxTokens: 8, timeoutMs: API_PROBE_TIMEOUT_MS, leaseMs: API_PROBE_LEASE_MS, tickMs: API_RECOVERY_TICK_MS,
 });
 
 // Match canonical Fable version IDs, including dated versions.

@@ -1,4 +1,4 @@
-import { createErrorResult } from "../utils/error.js";
+import { createErrorResult, parseUpstreamError } from "../utils/error.js";
 import { HTTP_STATUS } from "../config/runtimeConfig.js";
 import { refreshTokenByProvider } from "../services/tokenRefresh.js";
 import { PROVIDER_MEDIA } from "../providers/index.js";
@@ -263,6 +263,10 @@ export async function handleVideoProxyCore({
     }
   }
 
+  if (provider === "openai" && !upstream.ok) {
+    const { statusCode, message, upstreamError, resetsAtMs } = await parseUpstreamError(upstream);
+    return { ...createErrorResult(statusCode, sanitizeSecrets(message, credentials), resetsAtMs), upstreamError };
+  }
   const bodyText = await upstream.text().catch(() => "");
 
   if (!upstream.ok) {

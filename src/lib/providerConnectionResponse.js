@@ -5,9 +5,8 @@ export function usesAwsCredentialForm(provider) {
 }
 
 export function toProviderConnectionResponse(connection) {
-  const { apiKey, accessToken, refreshToken, idToken, studioOpenaiAdmin, ...safe } = connection;
-  // The OpenAI billing admin key never leaves the server; expose only whether one is set.
-  if (studioOpenaiAdmin?.key) safe.studioOpenaiAdmin = { configured: true, keyHint: studioOpenaiAdmin.keyHint || null };
+  const { apiKey, accessToken, refreshToken, idToken, studioOpenaiAdmin, studioOpenaiAdminRev, studioOpenaiProbeLease,
+    studioOpenaiProbeUntil, studioOpenaiAvailabilityRevision, ...safe } = connection;
 
   if (!connection.providerSpecificData) {
     return safe;

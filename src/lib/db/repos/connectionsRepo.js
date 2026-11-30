@@ -16,8 +16,16 @@ const OPTIONAL_FIELDS = [
 const MODEL_LOCK_PREFIX = "modelLock_";
 
 function resetHealthStateOnActivation(existing, patch) {
+  if (existing.provider === "openai" && existing.authType === "apikey") {
+    if (patch.apiKey && patch.apiKey !== existing.apiKey) {
+      patch = { ...patch, testStatus: "active", studioOpenaiAvailability: null,
+        studioOpenaiAvailabilityRevision: uuidv4(), studioOpenaiProbeLease: null, studioOpenaiProbeUntil: null };
+    } else if (patch.isActive === false && existing.studioOpenaiProbeLease) {
+      patch = { ...patch, studioOpenaiProbeLease: null, studioOpenaiProbeUntil: null };
+    }
+  }
   if (patch?.testStatus !== "active") return patch;
-  if (existing.studioBillingState && !Object.hasOwn(patch, "studioBillingState")) {
+  if (existing.studioOpenaiAvailability?.status === "offline" && !Object.hasOwn(patch, "studioOpenaiAvailability")) {
     return { ...patch, testStatus: "unavailable", lastError: existing.lastError,
       lastErrorAt: existing.lastErrorAt, errorCode: existing.errorCode };
   }
@@ -26,7 +34,7 @@ function resetHealthStateOnActivation(existing, patch) {
   // recovered. Only an explicit model success or expiry may clear those locks.
   const activeLocks = Object.keys(existing || {}).filter(key => key.startsWith(MODEL_LOCK_PREFIX)
     && new Date(Object.hasOwn(patch, key) ? patch[key] : existing[key]).getTime() > Date.now());
-  if (activeLocks.length && ![401, 403].includes(Number(existing.errorCode))) {
+  if (activeLocks.length && (patch.studioOpenaiAvailability?.status === "online" || ![401, 403].includes(Number(existing.errorCode)))) {
     return {
       ...patch,
       testStatus: "unavailable",

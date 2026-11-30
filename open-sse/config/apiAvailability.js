@@ -1,0 +1,5 @@
+export const API_RECOVERY_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+export const API_SESSION_ATTEMPT_MS = 120_000;
+export const API_RECOVERY_TICK_MS = 60_000;
+export const API_PROBE_LEASE_MS = 120_000;
+export const API_PROBE_TIMEOUT_MS = 25_000;

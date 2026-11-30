@@ -2,8 +2,10 @@ import { connectionSupportsControls, controlLockKey } from "open-sse/services/st
 import { isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
 import { isFableCreditModel } from "open-sse/services/claudeCredits.js";
 import { admitClaudeCreditAttempt, assignClaudeCreditSession, eligibleClaudeCreditKeys, settleClaudeCreditSession } from "@/lib/db/repos/claudeCreditsRepo.js";
-import { billingUnavailable, claimBillingRetry } from "@/lib/studio/openaiBilling.js";
-import { getProviderConnections, getProviderConnectionById, validateApiKey, updateProviderConnection, getSettings, getProxyPools, getOpenaiCreditBalance } from "@/lib/localDb";
+import { openaiOffline } from "@/lib/studio/openaiAvailability.js";
+import { isOpenaiPoolEnabled } from "open-sse/config/openaiPlatform.js";
+import { assignApiSession, OPENAI_SESSION_SCOPE, openaiStoredSessionOwner, rotateOpenaiAccount } from "@/lib/db/repos/apiSessionRepo.js";
+import { getProviderConnections, getProviderConnectionById, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil, getModelLockUntil } from "open-sse/services/accountFallback.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
@@ -11,7 +13,6 @@ import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravit
 import { codexQuotaLockUpdate, recoverCodexQuotaForSelection, hasOnlyCodexUsageLocks } from "./codexQuota.js";
 import { claudeQuotaLockUpdate, recoverClaudeQuotaForSelection } from "./claudeQuotaRecovery.js";
 import { monitorsUltrafast, rankUltrafastAccounts } from "@/lib/studio/ultrafastHealth.js";
-import { readOpenaiCreditStates } from "@/lib/studio/openaiAdminBalance.js";
 import { speedOwner } from "open-sse/services/ultrafastPolicy.js";
 import { reserveEnabled, prepareQuotaReserve, readQuotaDecisions, claimNearQuota } from "@/lib/studio/codexQuotaReserve.js";
 import * as log from "../utils/logger.js";
@@ -109,16 +110,19 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     const claudeCreditKeys = checkClaudeCredits
       ? await eligibleClaudeCreditKeys(allConnections, Date.now(), { includeUnlinked: !options.claudeCreditsOnly, model, cooldowns: creditCooldowns }) : null;
     if (claudeCreditKeys) allConnections = allConnections.filter(c => claudeCreditKeys.has(c.id) || creditCooldowns?.has(c.id));
-    const credit = providerId === "openai" ? await getOpenaiCreditBalance() : null;
-    // Grant credits first. A depleted account continues only when the operator
-    // marked it for paid usage, and only after every funded account.
-    const creditStates = providerId === "openai" ? await readOpenaiCreditStates(allConnections) : null;
-    const depleted = c => Boolean(creditStates?.get(c.id)?.depleted);
-    const paidUsage = c => c.studioOpenaiOverage?.enabled === true;
-    const creditStageExcluded = c => providerId === "openai" && (options.creditStage === "funded" ? depleted(c)
-      : options.creditStage === "overage" ? !(depleted(c) && paidUsage(c))
-      : options.ultrafastProbeConnectionId ? depleted(c) : depleted(c) && !paidUsage(c));
-    const creditExhausted = c => (credit?.exhausted && credit.connectionIds.includes(c.id)) || creditStageExcluded(c);
+    if (providerId === "openai" && options.openaiAccountScoped && options.openaiSessionKey) {
+      const home = await openaiStoredSessionOwner(options.openaiSessionKey);
+      if (home) allConnections = allConnections.filter(c => c.id === home);
+    }
+    if (providerId === "openai" && options.apiStage) {
+      allConnections = allConnections.filter(c => (c.studioOpenaiFallbackOnly === true) === (options.apiStage === "fallback"));
+      if (!allConnections.length) return { stageEmpty: true, stageReason: "api-capacity-unavailable" };
+    }
+    if (providerId === "openai" && allConnections.length && allConnections.every(openaiOffline)) {
+      const retryAfter = allConnections.map(c => c.studioOpenaiAvailability.nextCheckAt).filter(Boolean).sort()[0];
+      return { allRateLimited: true, stageReason: "api-offline", retryAfter,
+        retryAfterHuman: formatRetryAfter(retryAfter), lastError: "OpenAI API accounts are offline. Availability checks are scheduled." };
+    }
     const connections = allConnections.filter(c => connectionSupportsControls(c, options.requestControls));
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
@@ -134,8 +138,8 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
 
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
     let availableConnections = connections.filter(c => {
-      if (options.ultrafastProbeConnectionId && (options.ultrafastProbeConnectionId !== c.id || c.studioBillingState?.status === "retry")) return false;
-      if (billingUnavailable(c) || creditExhausted(c)) return false;
+      if (options.ultrafastProbeConnectionId && options.ultrafastProbeConnectionId !== c.id) return false;
+      if (openaiOffline(c)) return false;
       if (excludeSet.has(c.id)) return false;
       if (isLocked(c) && !(providerId === "codex" && options.ultrafastEnrollOnly &&
           hasOnlyCodexUsageLocks(c, model, options.requestControls))) return false;
@@ -153,10 +157,6 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       }
       return true;
     });
-
-    if (providerId === "openai" && !options.creditStage) {
-      availableConnections = [...availableConnections.filter(c => !depleted(c)), ...availableConnections.filter(depleted)];
-    }
 
     let reserve;
     if (providerId === "codex" && reserveEnabled() && !options.ultrafastEnrollOnly && availableConnections.length) {
@@ -185,10 +185,8 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       const rank = c => ranks.get(c.id) ?? 1;
       if (options.speedStage === "ready") availableConnections = availableConnections.filter(c => rank(c) <= 1);
       else if (options.speedStage === "slow") availableConnections = availableConnections.filter(c => rank(c) === 2);
-      // Credit order stays primary: speed never moves a paid-usage account ahead of one with credits.
-      const paidLast = c => Number(providerId === "openai" && depleted(c));
       availableConnections = availableConnections.map((c, i) => [c, i])
-        .sort((a, b) => paidLast(a[0]) - paidLast(b[0]) || rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([c]) => c);
+        .sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([c]) => c);
       if (!availableConnections.length) return { stageEmpty: true, stageReason: "codex-ultrafast-measured-slow" };
     }
     if (options.ultrafastEnrollOnly) return null;
@@ -203,11 +201,6 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     });
 
     if (availableConnections.length === 0) {
-      if (connections.every(c => billingUnavailable(c) || creditExhausted(c))) {
-        const stageReason = options.creditStage === "overage" ? "api-paid-usage-unavailable"
-          : connections.some(c => !billingUnavailable(c) && depleted(c)) ? "api-credits-depleted" : "api-billing-blocked";
-        return { billingBlocked: true, stageReason };
-      }
       // Find earliest persistent lock or lazy Antigravity quota-cache reset for retry timing.
       const lockedConns = connections.filter(c => isLocked(c));
       const lockTimes = c => [getModelLockUntil(c, model), getModelLockUntil(c, lockKey), creditCooldowns?.get(c.id)];
@@ -271,8 +264,13 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         log.info("AUTH", `${provider} | pinned to ${connection.id?.slice(0, 8)} (${connection.name || connection.email || "unnamed"})`);
       }
     }
+    if (!connection && providerId === "openai" && isOpenaiPoolEnabled() && !options.openaiAccountScoped) {
+      connection = options.openaiSessionKey
+        ? await assignApiSession(OPENAI_SESSION_SCOPE, availableConnections, options.openaiSessionKey)
+        : await rotateOpenaiAccount(availableConnections);
+    }
     if (connection) {
-      // skip strategy
+      // An explicit pin or a session assignment takes precedence over the general strategy.
     } else if (strategy === "round-robin") {
       const stickyLimit = providerOverride.stickyRoundRobinLimit || settings.stickyRoundRobinLimit || 3;
 
@@ -317,7 +315,6 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       connection = availableConnections[0];
     }
 
-    await claimBillingRetry(connection);
     const resolvedProxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
     if (reserve && !options.ultrafastProbeConnectionId) claimNearQuota(connection, reserve[connection.id]);
 
@@ -345,13 +342,13 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       connectionId: connection.id,
       claudeCreditRevision: claudeCreditKeys?.get(connection.id),
       claudeCreditTrial,
+      apiSessionAttempt: connection.apiSessionAttempt,
       claudeSessionAttempt: connection.claudeSessionAttempt,
       // Include current status for optimization check
       testStatus: connection.testStatus,
       lastError: connection.lastError,
       // Pass full connection for clearAccountError to read modelLock_* keys.
-      // The OpenAI billing admin key is never needed for inference, so it is not carried.
-      _connection: (({ studioOpenaiAdmin, ...rest }) => rest)(connection)
+      _connection: connection
     };
   } finally {
     if (resolveMutex) resolveMutex();
@@ -435,7 +432,7 @@ export async function clearAccountError(connectionId, currentConnection, model =
   const snapshot = currentConnection._connection || currentConnection;
   const conn = await getProviderConnectionById(connectionId);
   if (!conn || (conn.lastErrorAt && conn.lastErrorAt !== snapshot.lastErrorAt)) return;
-  if (conn.studioBillingState?.status === "blocked") return;
+  if (openaiOffline(conn)) return;
   const now = Date.now();
   const allLockKeys = Object.keys(conn).filter(k => k.startsWith("modelLock_"));
 
@@ -459,7 +456,6 @@ export async function clearAccountError(connectionId, currentConnection, model =
   });
 
   const clearObj = Object.fromEntries(keysToClear.map(k => [k, null]));
-  if (conn.studioBillingState?.status === "retry") clearObj.studioBillingState = null;
 
   // Only reset error state if no active locks remain
   if (remainingActiveLocks.length === 0) {

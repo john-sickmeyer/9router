@@ -1061,8 +1061,8 @@ export async function testSingleConnection(id) {
     : await updateProviderConnection(id, updateData);
   const retryAfter = getEarliestModelLockUntil(updated);
   const warning = result.valid
-    ? updated?.studioBillingState
-      ? "Credentials valid; OpenAI billing remains suspended or awaiting a real retry. Restore credits or limits, then retry the API account in Studio controls."
+    ? updated?.studioOpenaiAvailability?.status === "offline"
+      ? "Credentials valid. OpenAI API inference remains offline until a successful availability check."
       : retryAfter
       ? `Credentials valid; model availability is limited until ${retryAfter}. ${updated.lastError || ""}`.trim()
       : softWarning || "Credentials check passed; model capacity is not tested."

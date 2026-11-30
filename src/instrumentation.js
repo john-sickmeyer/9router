@@ -15,5 +15,9 @@ export async function register() {
       const { startClaudeCreditRecovery } = await import("@/lib/studio/claudeCreditRecovery.js");
       startClaudeCreditRecovery();
     }
+    if (process.env.STUDIO_OPENAI_POOL_ENABLED === "1" && process.env.NEXT_PHASE !== "phase-production-build") {
+      const { startOpenaiRecovery } = await import("@/lib/studio/openaiRecovery.js");
+      startOpenaiRecovery();
+    }
   }
 }

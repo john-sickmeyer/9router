@@ -1,3 +1,4 @@
+import { noteOpenaiRefusal } from "@/lib/studio/openaiAvailability.js";
 import { randomInt, randomUUID } from "node:crypto";
 import { getSettings } from "@/lib/localDb";
 import { getProviderCredentials } from "./auth.js";
@@ -56,6 +57,7 @@ export async function runUltrafastProbe(row, requestId, yieldToTraffic) {
     },
   });
   if (!result.success) {
+    if (provider === "openai") await noteOpenaiRefusal(exact._connection, result);
     const retryHeader = result.response?.headers?.get("retry-after");
     const retryMs = /^\d+$/.test(retryHeader || "") ? Number(retryHeader)*1000 : Date.parse(retryHeader || "")-Date.now();
     const minimum = [401,402,403,429].includes(result.status) ? 5*60_000 : 60_000;

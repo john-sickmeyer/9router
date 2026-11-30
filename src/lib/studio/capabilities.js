@@ -15,6 +15,7 @@ export async function refreshOpenaiControlCapabilities({ force = false, connecti
     : await getProviderConnections({ provider: "openai", isActive: true });
   const results = [];
   for (const connection of connections) {
+    if (connection.studioOpenaiAvailability?.status === "offline") continue;
     const stamp = Date.parse(connection.providerSpecificData?.studioCapabilities?.checkedAt);
     if (!force && Number.isFinite(stamp) && Date.now() - stamp < CAPABILITY_TTL_MS) continue;
     const key = `openai:${connection.id}`;

@@ -38,28 +38,15 @@ async function connection(provider = "claude") {
 }
 
 describe("provider reset times", () => {
-  it("persists OpenAI billing suspension across DB reloads and successful connection tests", async () => {
-    const billing = await import("@/lib/studio/openaiBilling.js");
-    const c = await connection("openai");
-    await billing.blockOpenaiBilling(c.id, "credit_balance_exhausted");
-    await db.updateProviderConnection(c.id, { testStatus: "active", lastError: null, errorCode: null, lastErrorAt: null });
-    const saved = await db.getProviderConnectionById(c.id);
-    expect(saved).toMatchObject({ testStatus: "unavailable", studioBillingState: { status: "blocked", code: "credit_balance_exhausted" } });
-    expect(getConnectionHealth(saved)).toMatchObject({ status: "unavailable" });
-    expect(billing.billingUnavailable(saved)).toBe(true);
-    await billing.reopenOpenaiBilling(c.id);
-    const retry = await db.getProviderConnectionById(c.id);
-    expect(retry.studioBillingState.status).toBe("retry");
-    await auth.clearAccountError(c.id, retry, "gpt-6.1-sol");
-    expect((await db.getProviderConnectionById(c.id)).studioBillingState).toBeNull();
-  });
-
-  it("does not let an earlier successful request clear a newer billing suspension", async () => {
-    const billing = await import("@/lib/studio/openaiBilling.js");
-    const c = await connection("openai");
-    await billing.blockOpenaiBilling(c.id, "project_spend_limit_exceeded");
-    await auth.clearAccountError(c.id, c, "gpt-6.1-sol");
-    expect((await db.getProviderConnectionById(c.id)).studioBillingState.status).toBe("blocked");
+  it("keeps an offline API key out of rotation after a credential test or an older completion", async () => {
+    const api = await db.createProviderConnection({ provider: "openai", authType: "apikey", apiKey: "fixture", name: "API" });
+    const { suspendOpenaiConnection } = await import("@/lib/studio/openaiAvailability.js");
+    await suspendOpenaiConnection(api, "billing", "insufficient_quota", 429);
+    await db.updateProviderConnection(api.id, { testStatus: "active", lastError: null, lastErrorAt: null });
+    await auth.clearAccountError(api.id, api, "gpt-6.1-sol");
+    const saved = await db.getProviderConnectionById(api.id);
+    expect(saved).toMatchObject({ testStatus: "unavailable", studioOpenaiAvailability: { status: "offline", reason: "billing" } });
+    expect(getConnectionHealth(saved)).toEqual({ status: "unavailable", retryAfter: saved.studioOpenaiAvailability.nextCheckAt });
   });
   it.each([null, { parseError: response => ({ status: response.status, message: "limit" }) }])
   ("honors Retry-After even with an executor parser (%j)", async executor => {

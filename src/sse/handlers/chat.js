@@ -3,8 +3,9 @@ import { splitControlModel, resolveControls, controlLockKey } from "open-sse/ser
 import { isLithosKimiModel } from "open-sse/config/lithosai.js";
 import { refreshOpenaiControlCapabilities } from "@/lib/studio/capabilities.js";
 import { OPENAI_POOL_PROVIDER, OPENAI_ELIGIBILITY_RECHECK_MS } from "open-sse/config/openaiPlatform.js";
-import { classifyOpenaiFailure } from "open-sse/services/openaiPlatform.js";
-import { blockOpenaiBilling, releaseBillingRetry } from "@/lib/studio/openaiBilling.js";
+import { pooledConversationError } from "open-sse/services/openaiPlatform.js";
+import { noteOpenaiRefusal } from "@/lib/studio/openaiAvailability.js";
+import { apiSessionKey, OPENAI_SESSION_SCOPE, settleApiSession } from "@/lib/db/repos/apiSessionRepo.js";
 import { isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
 import { routeClaudeCredits, claudeCreditFailure, canUseClaudeCredits, isFableCreditModel } from "open-sse/services/claudeCredits.js";
 import { claudeCreditSessionKey, confirmClaudeCreditTrial, hasClaudeCreditLinks, noteClaudeCreditCapacity, settleClaudeCreditSession, suspendClaudeCredits } from "@/lib/db/repos/claudeCreditsRepo.js";
@@ -328,6 +329,12 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   }
   if (requestControls) model = requestControls.model;
   if (provider === "openai") await refreshOpenaiControlCapabilities();
+  const openaiSessionKey = provider === "openai"
+    ? apiSessionKey(apiKey, "openai-platform", extractClientSessionId(clientRawRequest?.headers, body, "openai-platform", false)) : null;
+  // Direct stored Responses without a session ID rely on the explicit provider's
+  // existing selection policy to retrieve account-owned resources on the next turn.
+  const openaiAccountScoped = provider === "openai" && !poolOutcome && (Boolean(pooledConversationError({ ...body, store: false }))
+    || (!openaiSessionKey && (body.store === true || (body.input !== undefined && body.store !== false))));
   const controlRequestId = poolOutcome?.requestId || crypto.randomUUID();
   const sessionId = monitorsUltrafast(requestControls) ? speedSessionId(clientRawRequest?.headers, body) : null;
 
@@ -351,7 +358,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       claudeCreditsOnly: creditAttempt,
       creditSessionKey: creditAttempt ? poolOutcome.creditSessionKey : null,
       requestedModel: requestedModel || model, requestControls, preferredConnectionId: turnRoute?.preferredConnectionId,
-      creditStage: poolOutcome?.stage?.creditStage, speedStage: poolOutcome?.stage?.speedStage,
+      openaiSessionKey, openaiAccountScoped, apiStage: poolOutcome?.stage?.apiStage, speedStage: poolOutcome?.stage?.speedStage,
     });
 
     if (credentials?.retrySelection) continue;
@@ -373,21 +380,16 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     }
 
     // All accounts unavailable
-    if (!credentials || credentials.allRateLimited || credentials.billingBlocked) {
+    if (!credentials || credentials.allRateLimited) {
       if (poolOutcome?.policy === "claude-api-first") {
         poolOutcome.exhausted = true;
         poolOutcome.retryAt = Date.parse(credentials?.retryAfter);
         poolOutcome.sessionRetryAt = Date.parse(credentials?.sessionRetryAt);
       }
       // A stage with no account to try should not mask an earlier, more useful failure.
-      if (poolOutcome && !excludeConnectionIds.size && (!credentials || credentials.stageReason === "api-paid-usage-unavailable")) poolOutcome.empty = true;
+      if (poolOutcome && !excludeConnectionIds.size && !credentials) poolOutcome.empty = true;
       if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.reason ||= credentials?.stageReason
-        || (credentials?.billingBlocked ? "api-billing-blocked" : `${provider === "openai" ? "api" : provider}-capacity-unavailable`); }
-      if (credentials?.billingBlocked) return errorResponse(503, credentials.stageReason === "api-paid-usage-unavailable"
-        ? "No OpenAI API account is available for paid usage. Mark an account in Studio controls to continue after credits are depleted."
-        : credentials.stageReason === "api-credits-depleted"
-          ? "OpenAI API credits are depleted. Record new grants, or mark an account for paid usage in Studio controls."
-          : "OpenAI API billing is suspended. Retry the API account in Studio controls after restoring credits or limits.");
+        || `${provider === "openai" ? "api" : provider}-capacity-unavailable`; }
       if (credentials?.allRateLimited) {
         const errorMsg = lastError || credentials.lastError || "Unavailable";
         const status = HTTP_STATUS.SERVICE_UNAVAILABLE;
@@ -431,8 +433,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       onProviderHeaders: provider === "codex" ? headers => observeQuotaHeaders(credentials._connection, model, headers) : undefined,
       onControlEvent: requestControls ? async (event) => {
         if (["completed", "failed", "cancelled", "bypassed"].includes(event.state)) {
-          releaseBillingRetry(credentials.connectionId);
-          if (provider === "codex") finishNearQuota(credentials.connectionId);
+            if (provider === "codex") finishNearQuota(credentials.connectionId);
         }
         if (event.delivery) {
           // Diagnostic writes must not turn successfully streamed output into a client failure.
@@ -489,27 +490,27 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       },
       onRequestSuccess: async () => {
         await clearAccountError(credentials.connectionId, credentials, controlLockKey(model, requestControls));
-        releaseBillingRetry(credentials.connectionId);
         // "Consecutive" strikes: a success clears the breaker for this pair.
         clearAntigravityStrikes(credentials.connectionId, model);
       }
     });
 
     } catch (error) {
-      releaseBillingRetry(credentials.connectionId);
       if (requestControls) await recordControl({ requestId: controlRequestId, connectionId: credentials.connectionId, provider, model, state: "failed", error: "Request preparation failed" });
       return errorResponse(HTTP_STATUS.BAD_GATEWAY, "Failed to prepare provider request");
     } finally {
       try {
+        if (provider === "openai" && credentials.apiSessionAttempt) {
+          await settleApiSession(OPENAI_SESSION_SCOPE, openaiSessionKey, credentials.apiSessionAttempt, result?.success === true);
+        }
         if (credentials.claudeSessionAttempt) await settleClaudeCreditSession(poolOutcome.creditSessionKey, credentials.claudeSessionAttempt, result?.success === true);
         if (result?.success && credentials.claudeCreditTrial) await confirmClaudeCreditTrial(credentials.connectionId, credentials.claudeCreditRevision, credentials.claudeCreditTrial);
-      } catch { log.warn("AUTH", "Could not save the confirmed Fable API route"); }
+      } catch { log.warn("AUTH", "Could not save the confirmed API session route"); }
     }
 
     // Some upstream preparation failures return early instead of throwing.
     // Always clear the drain tracker for a failed attempt.
     if (!result.success && requestControls) {
-      releaseBillingRetry(credentials.connectionId);
       await recordControl({ requestId: controlRequestId, connectionId: credentials.connectionId, provider, model, state: "failed", status: result.status });
     }
 
@@ -543,14 +544,12 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       continue;
     }
     if (poolOutcome?.policy === "claude-api-first" && result.fallbackSafe === false) return result.response;
-    const failureKind = provider === "openai" && result.fallbackSafe !== false
-      ? classifyOpenaiFailure(result.status, result.upstreamError?.code, result.upstreamError?.type, result.upstreamError?.param)
-      : null;
+    const failureKind = provider === "openai" ? await noteOpenaiRefusal(credentials._connection, result) : null;
     if (poolOutcome) { poolOutcome.canFallback = Boolean(failureKind); poolOutcome.reason = failureKind ? `api-${failureKind}` : null; }
-    if (failureKind === "billing") {
-      await blockOpenaiBilling(credentials.connectionId, result.upstreamError?.code);
+    if (failureKind === "billing" || failureKind === "credentials") {
+      await result.response.body?.cancel();
       excludeConnectionIds.add(credentials.connectionId);
-      lastError = "OpenAI billing capacity exhausted";
+      lastError = "OpenAI API " + failureKind + " unavailable";
       lastStatus = result.status;
       continue;
     }

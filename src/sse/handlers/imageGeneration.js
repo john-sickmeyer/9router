@@ -1,6 +1,6 @@
+import { markProviderRequestUnavailable } from "../services/providerRequestFailure.js";
 import {
   getProviderCredentials,
-  markAccountUnavailable,
   clearAccountError,
   extractApiKey,
   isValidApiKey,
@@ -181,7 +181,7 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
 
     if (result.success) return result.response;
 
-    const { shouldFallback } = await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model);
+    const { shouldFallback } = await markProviderRequestUnavailable(credentials, result, provider, model);
 
     if (shouldFallback) {
       excludeConnectionIds.add(credentials.connectionId);

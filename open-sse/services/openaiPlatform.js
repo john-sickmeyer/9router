@@ -6,7 +6,8 @@ export function classifyOpenaiFailure(status, code, type, param) {
   // Specific rate-limit codes take precedence over the broad insufficient_quota type.
   if (OPENAI_BILLING_CODES.has(code) || (!code && type === "insufficient_quota")) return "billing";
   if (status === 400 && (code === "invalid_service_tier" || param === "service_tier")) return "tier";
-  if (status === 404 && code === "model_not_found") return "model";
+  if ([400, 403, 404, 410].includes(status) && (param === "model" || ["model_not_found", "model_not_allowed", "unsupported_model", "model_access_denied"].includes(code))) return "model";
+  if (status === 401 || (status === 403 && ["invalid_api_key", "account_deactivated", "organization_deactivated", "organization_disabled", "insufficient_permissions"].includes(code))) return "credentials";
   if (code === "invalid_encrypted_content") return "continuity";
   if ([401, 402, 403, 408, 429].includes(status) || status >= 500) return "capacity";
   return null;
@@ -63,6 +64,8 @@ export async function preflightOpenaiStream(response) {
   if (!response.ok || !response.body) return response;
   const failure = error => {
     const status = classifyOpenaiFailure(400, error.code, error.type, error.param) === "billing" ? 429
+      : error.code === "invalid_api_key" || error.type === "authentication_error" ? 401
+      : error.type === "permission_error" ? 403
       : error.type === "invalid_request_error" ? 400 : error.type === "rate_limit_error" ? 429 : 503;
     const headers = new Headers(response.headers);
     headers.set("content-type", "application/json");

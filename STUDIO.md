@@ -56,46 +56,36 @@ Claude discovery uses canonical model IDs so the runtime's reported ID matches t
 
 ## Account switching and verification
 
-### OpenAI API credits first, then Codex, then paid usage
+### OpenAI API availability and session routing
 
 Studio activation enables `STUDIO_OPENAI_POOL_ENABLED=1`. The bare Happier
 aliases for the four Sol/Astra families route in this order, keeping the exact
-model, speed and effort at every step:
+model, speed and effort at every step.
 
-1. **API credits:** active OpenAI API keys whose recorded grants are not used up.
-2. **Codex OAuth** subscriptions. For Ultrafast, accounts not measured slow come first.
-3. **API paid usage:** API keys whose grants are used up and that the operator
-   marked **Continue on paid usage after credits are used** in Studio controls →
-   OpenAI API grant balances.
-4. For Ultrafast only, Codex accounts measured slow, as the last resort.
+1. Available OpenAI Platform API accounts.
+2. Eligible Codex OAuth subscriptions.
+3. OpenAI API accounts explicitly assigned **Route after Codex OAuth**.
+4. For Ultrafast, Codex subscription accounts measured slow.
 
-An account is out of credits when its recorded grants (expired grants counted as
-spent first) minus the larger of OpenAI's last Costs API total and 9Router's own
-recorded cost reaches zero. 9Router's cost is live; OpenAI's lags. Accounts with
-no admin key or no grants have no estimate and stay in step 1 until OpenAI
-refuses them, as before. A depleted account that is not marked is never routed.
-Marking an account also reopens one billing-blocked retry. Paid usage works only
-if that OpenAI organization accepts paid requests; the switch does not change
-OpenAI billing, Auto Recharge or spending limits. Responses carry
-`x-9router-route-stage` (`api-credits`, `codex`, `api-paid-usage`,
-`codex-slow-ultrafast`), and Studio controls audit rows carry `routeStage`. Explicit
-`cx/...`, `codex/...` and `openai/...` routes remain provider-specific diagnostics.
-Access granted to a pooled alias permits its members through that pool, like a
-Combo; it does not grant direct access to those members. Proxy Pools configure
-network egress and are unrelated to this account policy.
+A new session gets the eligible API account with the fewest recent session assignments.
+A client session ID or prompt cache key keeps its account across turns and worker
+restarts for two hours of inactivity. When that account rejects a request before
+output, the router tries other eligible accounts. A replacement takes ownership
+after accepting the request. Stateless calls rotate across eligible accounts.
+Responses carry `x-9router-route-stage` and the Studio audit records the serving
+account. Explicit `cx/...`, `codex/...` and `openai/...` routes remain
+provider-specific. Account-scoped requests retain the explicit provider path.
 
-The router does not know the remaining credit balance or expiration date.
-`GET /models` confirms model visibility only; successful inference proves current
-capacity. Recognized exhausted-credit and spend-limit errors persist in the
-connection's `studioBillingState`, so later turns skip that key, including after
-a worker restart. Ordinary rate limits honor `Retry-After`. Model/tier eligibility
-failures have scoped six-hour cooldowns; malformed requests are returned directly.
-Restored credits require **Retry API after restoring credits** in Studio controls.
-Only one concurrent request probes a reopened key; success restores API priority,
-another billing failure suspends it again. Credential tests do not clear billing
-suspension. A crashed recovery probe can be retried after its ten-minute lease.
-No background paid inference, purchases, Auto Recharge changes or spending-limit
-changes are performed. Keep Auto Recharge off in the OpenAI console as intended.
+Studio tracks availability from OpenAI's inference responses. Exhausted quota and
+invalid credentials put the account offline for seven days. Ordinary rate limits
+use the provider reset time. Model and tier restrictions have scoped cooldowns.
+A low-cost Responses ping with the connection's own inference key restores it to
+its configured routing position. Studio queries that key's model catalog on each
+check. The ping requests a short standard-tier reply on an available text model
+in the nano, mini or Luna families, with low effort on reasoning models.
+New connections receive an initial availability check. Paused accounts receive
+checks once enabled. The Studio dashboard shows the last check and the next due
+time. OpenAI controls each organization's billing and spending limits.
 
 Pooled Responses use complete history and `store:false`. Leading Lite tool
 declarations move to public Responses' top-level `tools` without changing tool
@@ -121,36 +111,16 @@ levels; the four curated Sol/Astra families receive the three-speed picker. The 
 advertises a compatible 272K context, retaining the native CLI's full instructions
 and tools. Regenerate the native catalog for the installed CLI after upgrades.
 
-#### Grant balances (admin keys)
+The gateway retains per-request token and cache usage. The availability migration
+removes local grant records, billing-only admin credentials and the shared balance
+checkpoint. It preserves provider connection IDs, inference keys and the existing
+after-OAuth routing preference. Previous OpenAI billing holds receive a first
+check seven days after the original refusal or on startup when already overdue.
 
-Each OpenAI API connection is its own organization. In **Studio controls → OpenAI
-API grant balances**, add that organization's admin key (`sk-admin-…`) and the
-grants it received (amount, date, optional expiry). The key is verified with one
-read-only `GET /v1/organization/projects` and stored on that connection, separate
-from its inference key. It is sent only directly to `api.openai.com` with
-certificate verification enforced (no proxy pool, relay, or insecure-TLS retry),
-never used for inference, never carried in inference credentials, and never
-returned by any dashboard API; responses carry only a `sk-admin-…1234` hint. The
-check also reports whether that organization lists the connection's API key, and
-the dashboard warns if it does not or if the API key later changes. Note that the
-full database export in Settings includes it, as it already includes inference keys.
-
-OpenAI's admin API cannot read grant balances (`/v1/dashboard/billing/credit_grants`
-is browser-session only), so the balance is the entered grants minus
-`GET /v1/organization/costs` since UTC midnight of the earliest grant date (OpenAI
-reports costs in UTC days, so in US time zones this begins the evening before). That
-read is free, cached for 15 minutes, refreshed once per dashboard visit or with
-**Refresh balances**, and shown next to 9Router's own recorded cost for the same
-window. `/api/studio` returns only cached values, so release health checks never
-contact OpenAI. Balances are informational: routing still runs each account until
-OpenAI refuses it, and a positive balance never reopens a billing-blocked key.
-Covered by `studio-openai-admin-balance.test.js`.
-
-`studio-openai-pool.test.js` exercises actual handlers/executors with synthetic
-HTTP responses; `studio-provider-health.test.js` also checks persisted SQLite
-billing state. Both run in the hourly updater's required `test:studio` gate.
-Provider billing and metadata warnings appear in the existing dashboard health
-surface. Native OpenAI uses Responses for modern reasoning/tool workflows while
+`studio-openai-pool.test.js` exercises the request pipeline and session distribution.
+`studio-openai-availability.test.js` checks persisted recovery, credential changes
+and low-cost model discovery in the updater's `test:studio` suite.
+Native OpenAI uses Responses for modern reasoning/tool workflows while
 retaining Chat Completions for legacy models.
 
 Reviewed against official OpenAI documentation:
@@ -310,9 +280,9 @@ The Quota tracker displays each Codex connection's live Ultrafast generation rat
 
 Qualification uses the same fresh GPT-6.2 Sol, Light (`low`), Ultrafast request on every eligible connection. The 384-number answer must match exactly. Two independent tests at or above 150 reference tokens/s qualify a connection. Two at or below 85 mark it slow. Intermediate speeds, upstream limits, and transport errors cannot establish a passing or failing speed. Mid-stream TPS is visible on the active request and in the log. A completed slow measurable response returns the connection to checking until the controlled check.
 
-**Speed only orders accounts.** Since 2026-11-18 no connection is switched off for speed, and Ultrafast is never refused for speed. Qualified connections go first, then untested or checking ones, and connections measured slow go last (after API paid usage when routed through the shared aliases). If speed data cannot be read, normal account order is used. Connections the earlier policy switched off (marked `studioUltrafastAutoOff`) are reopened once per worker start when their identity still matches; manually disabled connections stay off. Observe mode ignores speed entirely.
+**Speed only orders accounts.** Since 2026-11-18 no connection is switched off for speed, and Ultrafast is never refused for speed. Qualified connections go first, then untested or checking ones, and connections measured slow go last (after any explicitly designated fallback API accounts on the shared aliases). If speed data cannot be read, normal account order is used. Connections the earlier policy switched off (marked `studioUltrafastAutoOff`) are reopened once per worker start when their identity still matches; manually disabled connections stay off. Observe mode ignores speed entirely.
 
-A passing test is fresh for 30 minutes. The scheduler starts rechecking at 28 minutes and gives live requests priority. It waits for a quiet connection, yields a running diagnostic if traffic arrives, and probes one account at a time. A slow connection is rechecked after 5 minutes, backing off to 30 minutes. Probes never run on API accounts whose credits are used up.
+A passing test is fresh for 30 minutes. The scheduler starts rechecking at 28 minutes and gives live requests priority. It waits for a quiet connection, yields a running diagnostic if traffic arrives, and probes one account at a time. A slow connection is rechecked after 5 minutes, backing off to 30 minutes. Speed tests skip offline API accounts. The availability worker owns their scheduled recovery checks.
 
 Codex keeps the last 1% of its reported subscription windows available for speed diagnostics. A remainder at or below 1% in any applicable window blocks every ordinary Codex speed tier, including pinned continuation requests. 9Router routes to another eligible connection or returns a retryable 503. It records quota headers from live inference and refreshes account-specific usage in the background. Near the cutoff it requires a recent reading and separates admissions. Only fresh complete quota evidence above 1% in every applicable window releases a hold. Some plans report a single seven-day window. Existing streams can finish. At zero, controlled pings require available funded usage credits and remain subject to provider cooldowns. Manually disabled connections stay off. The Quota tracker shows the applicable remainders and distinguishes a quota hold from a speed suspension.
 

@@ -71,7 +71,7 @@ export default function CodexSpeedHealth({ connection, monitor, busy }) {
   const label = !enabled ? "Manually off" : row?.status === "suspended" && !observe ? "Last resort" : on ? "On" : "Off";
   const reason = !enabled ? null : reserve?.held ? "1% quota reserve" :
     !reserve?.routable ? "awaiting fresh quota" : observe ? "observing" : row?.probing ? "ping in progress" :
-    row?.status === "suspended" ? "measured slow; used after API credits and paid usage" :
+    row?.status === "suspended" ? "measured slow · last resort for Ultrafast" :
     row?.status === "qualified" && !row.speedEligible ? "qualification expired" : row?.status || "awaiting qualification";
   return <div className="border-b border-black/10 px-3 py-2 text-xs dark:border-white/10" aria-label="Ultrafast routing and delivery">
     <div className="flex flex-wrap items-center justify-between gap-2">

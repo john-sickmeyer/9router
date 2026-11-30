@@ -5,7 +5,6 @@ import StudioUpdateHealth from "@/shared/components/StudioUpdateHealth";
 import StudioUltrafastHealth from "@/shared/components/StudioUltrafastHealth";
 import StudioOpenaiPool from "@/shared/components/StudioOpenaiPool";
 import StudioClaudeCredits from "@/shared/components/StudioClaudeCredits";
-import StudioOpenaiBalances from "@/shared/components/StudioOpenaiBalances";
 
 export default function StudioControls() {
   const [data, setData] = useState(null);
@@ -45,7 +44,6 @@ export default function StudioControls() {
     <div><h1 className="text-2xl font-semibold">Studio controls</h1><p className="text-text-muted mt-2">Choose a speed and effort, then use the exact model name in your AI client. Account switching preserves both choices.</p></div>
     <StudioUpdateHealth details />
     <StudioOpenaiPool pool={data?.openaiPool} reload={load} />
-    <StudioOpenaiBalances pool={data?.openaiPool} reload={load} />
     <StudioClaudeCredits data={data?.claudeCredits} reload={load} />
     <section className="border border-border rounded-xl p-5 space-y-4">
       <div className="grid md:grid-cols-3 gap-4">

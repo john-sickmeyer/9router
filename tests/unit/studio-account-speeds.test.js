@@ -6,7 +6,7 @@ const fx = vi.hoisted(() => ({ refreshApi: vi.fn(async () => []), accounts: [
   } } },
   { id: "disabled", provider: "codex", isActive: false },
 ] }));
-vi.mock("@/lib/localDb", () => ({ getProviderConnections: async () => fx.accounts, getOpenaiCreditBalance: async () => null }));
+vi.mock("@/lib/localDb", () => ({ getProviderConnections: async () => fx.accounts }));
 vi.mock("@/lib/studio/capabilities", () => ({ refreshOpenaiControlCapabilities: fx.refreshApi }));
 vi.mock("@/lib/studio/audit", () => ({ controlStatus: async () => ({ pending: [], recent: [] }) }));
 const route = await import("../../src/app/api/studio/route.js");

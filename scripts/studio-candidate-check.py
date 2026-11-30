@@ -55,12 +55,14 @@ def validate(build, revision, log_path):
                 initial_speed = json.loads(content)
                 checks['ultrafast_enforcement_default'] = code == 200 and initial_speed.get('mode') == 'enforce' and initial_speed.get('rows') == [] and initial_speed.get('ping') == {'model':'gpt-6.2-sol','effort':'low','tier':'ultrafast'}
                 checks['ultrafast_mode_switch'] = all(json.loads(call('/api/studio/ultrafast',admin=True,payload={'action':'mode','mode':m})[1])['mode'] == m for m in ('observe','enforce'))
-                checks['protected_billing_recovery'] = call('/api/studio/openai-pool', payload={'action': 'retry-billing', 'connectionId': 'fixture'})[0] == 401
-                checks['protected_paid_usage'] = call('/api/studio/openai-pool', payload={'action': 'set-paid-usage', 'connectionId': 'fixture', 'enabled': True})[0] == 401
-                checks['paid_usage_requires_connection'] = call('/api/studio/openai-pool', admin=True, payload={'action': 'set-paid-usage', 'connectionId': 'fixture', 'enabled': True})[0] == 404
-                checks['protected_credit_balance'] = call('/api/studio/openai-pool')[0] == 401 and call('/api/studio/openai-pool', payload={'action': 'set-credit-balance', 'balanceUsd': 1, 'connectionIds': ['fixture']})[0] == 401
+                checks['protected_openai_availability'] = call('/api/studio/openai-pool')[0] == 401
+                preference = {'action': 'set-fallback-only', 'connectionId': 'fixture', 'enabled': True}
+                checks['protected_openai_preference'] = call('/api/studio/openai-pool', payload=preference)[0] == 401
+                checks['openai_preference_requires_connection'] = call('/api/studio/openai-pool', admin=True, payload=preference)[0] == 404
                 code, content = call('/api/studio/openai-pool', admin=True)
-                checks['credit_balance_unconfigured'] = code == 200 and json.loads(content).get('credit') is None
+                availability = json.loads(content)
+                checks['openai_availability_worker'] = (code == 200 and availability['accounts'] == [] and
+                    availability['recovery']['running'] and availability['recovery']['recheckIntervalMs'] == 7 * 86400000)
                 code, content = call('/api/studio/updates', admin=True)
                 checks['update_health'] = code == 200 and json.loads(content).get('status') == 'up-to-date'
                 checks['protected_update_health'] = call('/api/studio/updates')[0] == 401

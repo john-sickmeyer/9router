@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { LEGACY_FILES, DB_DIR } from "./paths.js";
 import { TABLES, buildCreateTableSql, SCHEMA_VERSION } from "./schema.js";
+import { migrateOpenaiAvailability } from "./migrations/002-openai-availability.js";
 import { MIGRATIONS, latestVersion } from "./migrations/index.js";
 import { getMetaSync, setMetaSync } from "./helpers/metaStore.js";
 import { makeBackupDir, backupFile, backupDbLite, pruneOldBackups } from "./backup.js";
@@ -268,6 +269,7 @@ export async function runMigrationOnce(adapter) {
     try {
       adapter.transaction(() => {
         importLegacyMain(adapter, legacyMain);
+        migrateOpenaiAvailability(adapter);
         importLegacyUsage(adapter, legacyUsage);
         importLegacyDisabled(adapter, legacyDisabled);
         importLegacyDetails(adapter, legacyDetails);

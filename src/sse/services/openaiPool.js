@@ -22,15 +22,14 @@ export async function routeOpenaiPool({ body, model, requested, providerThinking
   let last;
   const requestId = crypto.randomUUID();
   let fallbackReason = apiCompatible ? null : "conversation-requires-codex";
-  // Grant credits first, then Codex subscriptions, then API accounts the operator
-  // marked for paid usage. For Ultrafast, Codex accounts measured slow come last
-  // instead of the request being refused.
+  // Portable requests use available API keys first. A designated fallback-only
+  // key keeps its position after the subscription stage.
   const ultrafast = tier === "ultrafast";
   const codex = ultrafast ? { provider: "codex", name: "codex", speedStage: "ready" } : { provider: "codex", name: "codex" };
   const stages = [
-    ...(apiCompatible ? [{ provider: "openai", name: "api-credits", creditStage: "funded" }] : []),
+    ...(apiCompatible ? [{ provider: "openai", name: "api", apiStage: "primary" }] : []),
     codex,
-    ...(apiCompatible ? [{ provider: "openai", name: "api-paid-usage", creditStage: "overage" }] : []),
+    ...(apiCompatible ? [{ provider: "openai", name: "api-fallback", apiStage: "fallback" }] : []),
     ...(ultrafast ? [{ provider: "codex", name: "codex-slow-ultrafast", speedStage: "slow" }] : []),
   ];
   for (const [index, stage] of stages.entries()) {
@@ -48,7 +47,7 @@ export async function routeOpenaiPool({ body, model, requested, providerThinking
     if (outcome.empty && last) await response.body?.cancel();
     else { await last?.body?.cancel(); last = response; }
     if (!outcome.canFallback) return last;
-    fallbackReason = outcome.reason || fallbackReason || "api-unavailable";
+    if (!outcome.empty || !fallbackReason) fallbackReason = outcome.reason || fallbackReason || "api-unavailable";
   }
   return last || errorResponse(503, "No compatible OpenAI route available");
 }

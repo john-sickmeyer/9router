@@ -1,4 +1,5 @@
 // OpenAI TTS — model format: "tts-model/voice"
+import { parseUpstreamError } from "../../utils/error.js";
 import { Buffer } from "node:buffer";
 import { PROVIDER_MEDIA } from "../../providers/index.js";
 
@@ -24,8 +25,8 @@ export default {
       body: JSON.stringify({ model: ttsModel, voice, input: text }),
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err?.error?.message || `OpenAI TTS failed: ${res.status}`);
+      const { statusCode, message, upstreamError, resetsAtMs } = await parseUpstreamError(res);
+      throw Object.assign(new Error(message), { status: statusCode, upstreamError, resetsAtMs });
     }
     const buf = await res.arrayBuffer();
     return { base64: Buffer.from(buf).toString("base64"), format: "mp3" };

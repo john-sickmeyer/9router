@@ -1,6 +1,7 @@
+import { markProviderRequestUnavailable } from "../services/providerRequestFailure.js";
 import {
   extractApiKey, isValidApiKey,
-  getProviderCredentials, markAccountUnavailable,
+  getProviderCredentials,
 } from "../services/auth.js";
 import { getSettings } from "@/lib/localDb";
 import { getModelInfo, getComboModels } from "../services/model.js";
@@ -115,7 +116,7 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
 
     if (result.success) return result.response;
 
-    const { shouldFallback } = await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model);
+    const { shouldFallback } = await markProviderRequestUnavailable(credentials, result, provider, model);
     if (shouldFallback) {
       excludeConnectionIds.add(credentials.connectionId);
       lastError = result.error;

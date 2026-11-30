@@ -1,8 +1,8 @@
-import { createHash, randomInt, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { getAdapter } from "../driver.js";
-import { CREDIT_PROBE, CREDIT_RECHECK_MS, FABLE_CAPACITY_TRIAL_MS, FABLE_POOL_WAIT_MS, LEGACY_CREDIT_RECHECK_MS } from "../../../../open-sse/config/claudeCredits.js";
+import { CREDIT_PROBE, CREDIT_RECHECK_MS, FABLE_CAPACITY_TRIAL_MS, LEGACY_CREDIT_RECHECK_MS } from "../../../../open-sse/config/claudeCredits.js";
 import { checkFallbackError } from "../../../../open-sse/services/accountFallback.js";
-import { MEMORY_CONFIG } from "../../../../open-sse/config/runtimeConfig.js";
+import { apiSessionKey, assignApiSession, settleApiSession } from "./apiSessionRepo.js";
 
 const SCOPE = "studioClaudeCredits";
 const SESSION_SCOPE = "studioClaudeCreditSessions";
@@ -144,51 +144,15 @@ export async function hasClaudeCreditLinks() {
   return Boolean(db.get("SELECT 1 FROM kv WHERE scope=? LIMIT 1", [SCOPE]));
 }
 
-export function claudeCreditSessionKey(apiKey, model, sessionId) {
-  return sessionId ? fingerprint(JSON.stringify([apiKey || null, model, sessionId])) : null;
-}
+export const claudeCreditSessionKey = apiSessionKey;
 
-// Reserve an alternate during selection for fair placement, but keep the
-// cache owner until the alternate has actually accepted a request.
 export async function assignClaudeCreditSession(available, sessionKey, now = Date.now(), waiting = false) {
-  if (!sessionKey) return available[randomInt(available.length)];
-  const db = await getAdapter();
-  return db.transaction(() => {
-    db.run("DELETE FROM kv WHERE scope=? AND json_extract(value,'$.lastUsedAt')<=?", [SESSION_SCOPE, now - MEMORY_CONFIG.sessionTtlMs]);
-    const row = db.get("SELECT value FROM kv WHERE scope=? AND key=?", [SESSION_SCOPE, sessionKey]);
-    const previous = row && JSON.parse(row.value);
-    const home = previous?.version === 2 ? previous.connectionId : null;
-    let selected = available.find(c => c.id === home);
-    if (!selected && previous?.attemptUntil > now) selected = available.find(c => c.id === previous.attemptId);
-    if (!selected) {
-      const counts = new Map(db.all(`SELECT CASE WHEN json_extract(value,'$.attemptUntil')>?
-        THEN json_extract(value,'$.attemptId') ELSE json_extract(value,'$.connectionId') END AS id, count(*) AS n
-        FROM kv WHERE scope=? AND key<>? AND json_extract(value,'$.version')=2 GROUP BY id`, [now, SESSION_SCOPE, sessionKey]).map(r => [r.id, r.n]));
-      // Old rows recorded the last rejected key too. Keep it in a tie, but
-      // distribute previously unverified sessions when the old rows piled up.
-      const tie = available.find(c => c.id === previous?.connectionId) || available[0];
-      selected = available.reduce((least, c) => (counts.get(c.id) || 0) < (counts.get(least.id) || 0) ? c : least, tie);
-    }
-    const next = { version: 2, connectionId: home || selected.id, lastUsedAt: now };
-    if (waiting && previous?.attemptUntil > now && (selected.id === next.connectionId || previous.attemptId === selected.id)) {
-      Object.assign(next, { attemptId: previous.attemptId, attemptToken: previous.attemptToken, attemptUntil: previous.attemptUntil });
-    } else if (selected.id !== next.connectionId) {
-      Object.assign(next, { attemptId: selected.id, attemptUntil: now + FABLE_POOL_WAIT_MS });
-      if (!waiting) next.attemptToken = randomUUID();
-    }
-    db.run("INSERT INTO kv(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value",
-      [SESSION_SCOPE, sessionKey, JSON.stringify(next)]);
-    return next.attemptToken && !waiting ? { ...selected, claudeSessionAttempt: next.attemptToken } : selected;
-  });
+  const selected = await assignApiSession(SESSION_SCOPE, available, sessionKey, now, waiting);
+  return selected.apiSessionAttempt ? { ...selected, claudeSessionAttempt: selected.apiSessionAttempt } : selected;
 }
 
-export async function settleClaudeCreditSession(sessionKey, attemptToken, accepted) {
-  if (!attemptToken) return;
-  const db = await getAdapter();
-  db.run(`UPDATE kv SET value=json_remove(
-    json_set(value,'$.connectionId',CASE WHEN ? THEN json_extract(value,'$.attemptId') ELSE json_extract(value,'$.connectionId') END),
-    '$.attemptId','$.attemptToken','$.attemptUntil') WHERE scope=? AND key=? AND json_extract(value,'$.attemptToken')=?`,
-    [accepted ? 1 : 0, SESSION_SCOPE, sessionKey, attemptToken]);
+export function settleClaudeCreditSession(sessionKey, attemptToken, accepted) {
+  return settleApiSession(SESSION_SCOPE, sessionKey, attemptToken, accepted);
 }
 
 // Gate the first retries on a key whose rate limit just reset. A new 429

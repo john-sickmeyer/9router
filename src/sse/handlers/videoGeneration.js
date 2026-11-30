@@ -1,6 +1,6 @@
+import { markProviderRequestUnavailable } from "../services/providerRequestFailure.js";
 import {
   getProviderCredentials,
-  markAccountUnavailable,
   clearAccountError,
   extractApiKey,
   isValidApiKey,
@@ -202,8 +202,8 @@ export async function handleVideoCreate(request, action) {
     }
 
     // Record the failure (dashboard shows lastError/errorCode → user sees re-auth is needed)
-    const { shouldFallback } = await markAccountUnavailable(
-      credentials.connectionId, result.status, sanitizeSecrets(result.error, refreshedCredentials), provider, model
+    const { shouldFallback } = await markProviderRequestUnavailable(
+      credentials, result, provider, model, sanitizeSecrets(result.error, refreshedCredentials)
     );
 
     if (shouldFallback && CREATE_ROTATION_STATUSES.has(result.status)) {
@@ -259,8 +259,8 @@ export async function handleVideoGet(request, requestId) {
     return withConnectionHeader(result.response, credentials.connectionId);
   }
 
-  await markAccountUnavailable(
-    credentials.connectionId, result.status, sanitizeSecrets(result.error, refreshedCredentials), provider, null
+  await markProviderRequestUnavailable(
+    credentials, result, provider, null, sanitizeSecrets(result.error, refreshedCredentials)
   );
   return result.response;
 }

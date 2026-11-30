@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-const fx = vi.hoisted(() => ({ accounts: [], sent: [], events: [], replies: [], aliases: {}, allow: null, usage: [], depleted: new Set() }));
-vi.mock("@/lib/studio/openaiAdminBalance.js", () => ({ readOpenaiCreditStates: async connections => new Map(connections
-  .filter(c => fx.depleted.has(c.id)).map(c => [c.id, { known: true, depleted: true, remainingUsd: -1 }])) }));
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const fx = vi.hoisted(() => ({ accounts: [], sent: [], events: [], replies: [], aliases: {}, allow: null, usage: [] }));
 vi.mock("@/lib/localDb", () => ({
   getSettings: async () => ({ requireApiKey: false }),
-  getOpenaiCreditBalance: async () => null,
   getProviderConnections: async (filter = {}) => structuredClone(fx.accounts.filter(c =>
     (!filter.provider || c.provider === filter.provider) && (filter.isActive === undefined || c.isActive === filter.isActive))),
   getProviderConnectionById: async id => structuredClone(fx.accounts.find(c => c.id === id)),
@@ -23,9 +23,15 @@ vi.mock("@/lib/usageDb.js", () => ({ trackPendingRequest: vi.fn(), appendRequest
 vi.mock("../../open-sse/utils/requestLogger.js", () => ({ createRequestLogger: async () => ({ logClientRawRequest() {}, logRawRequest() {}, logTargetRequest() {}, logProviderResponse() {}, logConvertedResponse() {}, logError() {} }) }));
 vi.mock("../../open-sse/utils/proxyFetch.js", async original => ({ ...await original(), proxyAwareFetch: (...args) => global.fetch(...args) }));
 
+const previousData = process.env.DATA_DIR;
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-openai-pool-"));
+process.env.DATA_DIR = dataDir;
+const { getAdapter } = await import("@/lib/db/driver.js");
+afterAll(() => {
+  if (previousData === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = previousData;
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
 const { handleChat } = await import("../../src/sse/handlers/chat.js");
-const { reopenOpenaiBilling, releaseBillingRetry } = await import("../../src/lib/studio/openaiBilling.js");
-const { getProviderCredentials } = await import("../../src/sse/services/auth.js");
 const { preflightOpenaiStream, classifyOpenaiFailure } = await import("../../open-sse/services/openaiPlatform.js");
 const { observeControlResponse } = await import("../../open-sse/services/controlResponse.js");
 const { studioModelCatalog } = await import("../../open-sse/services/studioCatalog.js");
@@ -52,10 +58,11 @@ async function send(body = {}, model = "gpt-6.1-sol@standard") {
     body: JSON.stringify({ model, input: "Synthetic check", stream: false, reasoning: { effort: "max" }, ...body }),
   }));
 }
-beforeEach(() => {
+beforeEach(async () => {
+  (await getAdapter()).run("DELETE FROM kv WHERE scope IN ('studioOpenaiApiSessions', 'studioOpenaiApiRotation')");
   vi.stubEnv("STUDIO_OPENAI_POOL_ENABLED", "1");
   fx.accounts = [account("api"), account("oauth", "codex")];
-  fx.sent = []; fx.events = []; fx.replies = []; fx.aliases = {}; fx.allow = null; fx.usage = []; fx.depleted = new Set();
+  fx.sent = []; fx.events = []; fx.replies = []; fx.aliases = {}; fx.allow = null; fx.usage = [];
   vi.stubGlobal("fetch", vi.fn(async (url, options) => {
     const body = JSON.parse(options.body);
     fx.sent.push({ url: String(url), body, account: options.headers.Authorization?.replace("Bearer ", "") });
@@ -64,7 +71,7 @@ beforeEach(() => {
     return body.stream || String(url).includes("chatgpt.com") ? sse(frame(complete(body))) : Response.json(complete(body).response);
   }));
 });
-afterEach(() => { for (const a of fx.accounts) releaseBillingRetry(a.id); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe("OpenAI-first real request pipeline", () => {
   it.each([true, false])("records actual served tier and original cache-write usage (stream=%s)", async stream => {
@@ -103,7 +110,7 @@ describe("OpenAI-first real request pipeline", () => {
     const first = await send({}, "gpt-6-astra@ultrafast");
     expect(first.status).toBe(200); await first.text();
     expect(first.headers.get("x-9router-fallback-reason")).toBe("api-billing");
-    expect(fx.accounts[0].studioBillingState).toMatchObject({ status: "blocked", code });
+    expect(fx.accounts[0].studioOpenaiAvailability).toMatchObject({ status: "offline", code });
     const second = await send({}, "gpt-6-astra@ultrafast"); await second.text();
     expect(fx.sent.map(s => s.account)).toEqual(["api", "oauth", "oauth"]);
     for (const { body } of fx.sent) expect(body).toMatchObject({ model: "gpt-6-astra", service_tier: "ultrafast", reasoning: { effort: "max" } });
@@ -120,7 +127,7 @@ describe("OpenAI-first real request pipeline", () => {
   it("honors Retry-After without treating an ordinary 429 as exhausted credit", async () => {
     fx.replies.push(failure("slow_down", 429, "insufficient_quota", { "retry-after": "3600" }));
     const now = Date.now(); expect((await send()).status).toBe(200);
-    expect(fx.accounts[0].studioBillingState).toBeUndefined();
+    expect(fx.accounts[0].studioOpenaiAvailability).toBeUndefined();
     expect(Date.parse(fx.accounts[0]["modelLock_gpt-6.1-sol"])).toBeGreaterThanOrEqual(now + 3600000);
     await send(); expect(fx.sent.map(s => s.account)).toEqual(["api", "oauth", "oauth"]);
   });
@@ -174,18 +181,6 @@ describe("OpenAI-first real request pipeline", () => {
     expect(fx.sent[0].body.model).toBe("gpt-6.1-sol");
   });
 
-  it("permits a single concurrent recovery probe and restores API-first after success", async () => {
-    fx.replies.push(failure("credit_balance_exhausted")); await send();
-    await reopenOpenaiBilling("api");
-    const options = { requestControls: { provider: "openai", model: "gpt-6.1-sol", effort: "max", tier: "default" } };
-    const selections = await Promise.all(Array.from({ length: 8 }, () => getProviderCredentials("openai", null, "gpt-6.1-sol", options)));
-    expect(selections.filter(s => s?.connectionId === "api")).toHaveLength(1);
-    releaseBillingRetry("api"); fx.accounts[0].studioBillingState.probeUntil = null;
-    const response = await send(); await response.text();
-    expect(fx.accounts[0].studioBillingState).toBeNull();
-    expect(response.headers.get("x-9router-serving-provider")).toBe("openai");
-  });
-
   it("only falls back on a failure before any model output", async () => {
     fx.replies.push(sse(frame({ type: "response.failed", response: { error: { code: "credit_balance_exhausted", type: "insufficient_quota" } } })));
     expect((await send({ stream: true })).headers.get("x-9router-serving-provider")).toBe("codex");
@@ -212,71 +207,74 @@ describe("OpenAI-first real request pipeline", () => {
     const response = await send({ stream });
     await response.text().catch(() => {});
     expect(fx.sent).toHaveLength(1);
-    expect(fx.accounts[0].studioBillingState).toBeUndefined();
+    expect(fx.accounts[0].studioOpenaiAvailability).toBeUndefined();
   });
 });
 
-describe("credits, then Codex, then paid usage", () => {
-  const paid = id => Object.assign(fx.accounts.find(c => c.id === id), { studioOpenaiOverage: { enabled: true } });
-  it("uses an account with credits before an earlier depleted one", async () => {
-    fx.accounts = [account("spent"), account("funded"), account("oauth", "codex")];
-    fx.depleted.add("spent"); paid("spent");
-    const response = await send({}, "gpt-6.2-sol@ultrafast"); await response.text();
-    expect(fx.sent.map(s => s.account)).toEqual(["funded"]);
-    expect(response.headers.get("x-9router-route-stage")).toBe("api-credits");
+describe("OpenAI API session placement", () => {
+  it("spreads concurrent sessions, keeps their cache owners, and moves only the two on a rejected key", async () => {
+    fx.accounts = ["a", "b", "c"].map(id => account(id)).concat(account("oauth", "codex"));
+    const turns = Array.from({ length: 6 }, (_, n) => ({ prompt_cache_key: "thread-" + n }));
+    const run = async turn => { const res = await send(turn); expect(res.ok).toBe(true); await res.text(); };
+    await Promise.all(turns.map(run));
+    const owners = Object.fromEntries(fx.sent.map(e => [e.body.prompt_cache_key, e.account]));
+    for (const id of ["a", "b", "c"]) expect(Object.values(owners).filter(x => x === id)).toHaveLength(2);
+    fx.sent = [];
+    await Promise.all(turns.map(run));
+    for (const attempt of fx.sent) expect(attempt.account).toBe(owners[attempt.body.prompt_cache_key]);
+    const affected = turns.filter(t => owners[t.prompt_cache_key] === "a");
+    fx.sent = [];
+    fx.replies.push(failure("credit_balance_exhausted"));
+    await run(affected[0]); await run(affected[1]);
+    expect(fx.sent.map(s => s.account)).toEqual(["a", "b", "c"]);
+    expect(fx.accounts[0].studioOpenaiAvailability.status).toBe("offline");
+    fx.sent = [];
+    for (const t of turns.filter(t => owners[t.prompt_cache_key] !== "a")) await run(t);
+    for (const attempt of fx.sent) expect(attempt.account).toBe(owners[attempt.body.prompt_cache_key]);
   });
-  it("uses Codex once credits are depleted, before any paid-usage account", async () => {
-    fx.accounts = [account("spent"), account("oauth", "codex")];
-    fx.depleted.add("spent"); paid("spent");
-    const response = await send({}, "gpt-6.2-sol@ultrafast"); await response.text();
-    expect(fx.sent.map(s => s.account)).toEqual(["oauth"]);
-    expect(response.headers.get("x-9router-route-stage")).toBe("codex");
-    expect(response.headers.get("x-9router-fallback-reason")).toBe("api-credits-depleted");
-    expect(fx.sent[0].body).toMatchObject({ service_tier: "ultrafast", reasoning: { effort: "max" } });
+  it("retains the same account across portable model and speed changes within the same session", async () => {
+    fx.accounts = ["a","b"].map(id => account(id));
+    for (const [thread, model] of [["one","gpt-6.1-sol@standard"],["two","gpt-6.2-sol@fast"],["two","gpt-6-astra@standard"]]) {
+      await (await send({ prompt_cache_key: thread }, model)).text();
+    }
+    expect(fx.sent.map(x => x.account)).toEqual(["a", "b", "b"]);
   });
-  it("continues through a paid-usage account when Codex cannot serve, keeping speed and effort", async () => {
-    fx.accounts = [account("spent"), account("unmarked"), account("oauth", "codex")];
-    fx.depleted.add("spent"); fx.depleted.add("unmarked"); paid("spent");
-    fx.replies.push(failure("usage_limit_reached", 429, "usage_limit_reached", { "retry-after": "3600" }));
-    const response = await send({}, "gpt-6.2-astra@ultrafast"); await response.text();
-    expect(response.status).toBe(200);
-    expect(fx.sent.map(s => s.account)).toEqual(["oauth", "spent"]);
-    expect(response.headers.get("x-9router-route-stage")).toBe("api-paid-usage");
-    expect(response.headers.get("x-9router-serving-provider")).toBe("openai");
-    for (const { body } of fx.sent) expect(body).toMatchObject({ model: "gpt-6.2-astra", service_tier: "ultrafast", reasoning: { effort: "max" } });
-    const ids = new Set(fx.events.filter(e => e.state === "started").map(e => e.requestId));
-    expect(ids.size).toBe(1);
-    expect(fx.events.find(e => e.connectionId === "spent" && e.state === "started")?.routeStage).toBe("api-paid-usage");
-  });
-  it("keeps credit order ahead of speed order on an explicit API route", async () => {
-    fx.accounts = [account("spent"), account("funded")];
-    fx.depleted.add("spent"); paid("spent");
-    const health = await import("@/lib/studio/ultrafastHealth.js");
-    vi.spyOn(health, "monitorsUltrafast").mockReturnValue(true);
-    vi.spyOn(health, "rankUltrafastAccounts").mockResolvedValue(new Map([["spent", 0], ["funded", 1]]));
-    const response = await send({}, "openai/gpt-6.2-sol@ultrafast"); await response.text();
-    expect(fx.sent.map(s => s.account)).toEqual(["funded"]);
-    vi.restoreAllMocks();
-  });
-  it("never routes a depleted account that is not marked for paid usage", async () => {
-    fx.accounts = [account("spent"), account("oauth", "codex")];
-    fx.depleted.add("spent");
-    fx.replies.push(failure("usage_limit_reached", 429, "usage_limit_reached", { "retry-after": "3600" }));
-    const response = await send({}, "gpt-6.2-sol@ultrafast");
-    expect(response.status).toBe(503);
-    expect(await response.text()).toContain("codex");
-    expect(fx.sent.map(s => s.account)).toEqual(["oauth"]);
-  });
-  it("a paid-usage account OpenAI refuses for billing is blocked, and the request reports it", async () => {
-    fx.accounts = [account("spent"), account("oauth", "codex")];
-    fx.depleted.add("spent"); paid("spent");
+  it("keeps stored responses on their original explicit account when a session ID is present", async () => {
+    fx.accounts = ["a","b"].map(id => account(id));
+    const model = "openai/gpt-6.1-sol@standard";
+    for (const thread of ["one","two"]) await (await send({ store: true, prompt_cache_key: thread }, model)).text();
+    await (await send({ previous_response_id: "resp_from_b", prompt_cache_key: "two" }, model)).text();
+    expect(fx.sent.map(x => x.account)).toEqual(["a", "b", "b"]);
     fx.accounts[1].isActive = false;
-    fx.replies.push(failure("insufficient_quota"));
-    const response = await send({}, "gpt-6.2-sol@ultrafast");
-    expect(response.status).toBe(503);
-    expect(await response.text()).toContain("paid usage");
-    expect(fx.sent.map(s => s.account)).toEqual(["spent"]);
-    expect(fx.accounts[0].studioBillingState).toMatchObject({ status: "blocked" });
+    expect((await send({ previous_response_id: "resp_from_b", prompt_cache_key: "two" }, model)).ok).toBe(false);
+    expect(fx.sent).toHaveLength(3);
+  });
+  it("rotates stateless explicit calls without creating session assignments", async () => {
+    fx.accounts = ["a", "b", "c"].map(id => account(id));
+    for (let i = 0; i < 6; i++) await (await send({ store: false }, "openai/gpt-6.2-sol")).text();
+    expect(fx.sent.map(x => x.account)).toEqual(["a", "b", "c", "a", "b", "c"]);
+    expect((await getAdapter()).get("SELECT count(*) AS n FROM kv WHERE scope='studioOpenaiApiSessions'").n).toBe(0);
+  });
+  it("keeps the designated fallback behind subscriptions and preserves model, effort and speed", async () => {
+    const primary = account("primary");
+    primary.studioOpenaiAvailability = { status: "offline", nextCheckAt: "2099-01-01T00:00:00Z" };
+    fx.accounts = [primary, { ...account("reserve"), studioOpenaiFallbackOnly: true }, account("oauth", "codex")];
+    const subscription = await send({}, "gpt-6.2-sol@ultrafast"); await subscription.text();
+    expect(subscription.headers.get("x-9router-serving-provider")).toBe("codex");
+    fx.replies.push(failure("usage_limit_reached", 429, "usage_limit_reached", { "retry-after": "3600" }));
+    const backup = await send({}, "gpt-6.2-sol@ultrafast"); await backup.text();
+    expect(backup.ok).toBe(true);
+    expect(backup.headers.get("x-9router-route-stage")).toBe("api-fallback");
+    expect(fx.sent.map(x => x.account)).toEqual(["oauth", "oauth", "reserve"]);
+    for (const x of fx.sent) expect(x.body).toMatchObject({ model: "gpt-6.2-sol", reasoning: { effort: "max" }, service_tier: "ultrafast" });
+  });
+  it("uses recovered API capacity again before the next OAuth turn", async () => {
+    fx.replies.push(failure("invalid_api_key", 401, "authentication_error"));
+    await (await send({ prompt_cache_key: "stable" })).text();
+    expect(fx.accounts[0].studioOpenaiAvailability.reason).toBe("credentials");
+    Object.assign(fx.accounts[0], { studioOpenaiAvailability: { status: "online" }, testStatus: "active" });
+    await (await send({ prompt_cache_key: "stable" })).text();
+    expect(fx.sent.map(x => x.account)).toEqual(["api", "oauth", "api"]);
   });
 });
 

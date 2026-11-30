@@ -1,6 +1,7 @@
+import { markProviderRequestUnavailable } from "../services/providerRequestFailure.js";
 import {
   extractApiKey, isValidApiKey,
-  getProviderCredentials, markAccountUnavailable, clearAccountError,
+  getProviderCredentials, clearAccountError,
 } from "../services/auth.js";
 import { getSettings, getCustomModels } from "@/lib/localDb";
 import { getModelInfo } from "../services/model.js";
@@ -128,7 +129,7 @@ export async function handleStt(request) {
       return result.response || errorResponse(result.status, result.error);
     }
 
-    const { shouldFallback } = await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model);
+    const { shouldFallback } = await markProviderRequestUnavailable(credentials, result, provider, model);
     if (shouldFallback) {
       excludeConnectionIds.add(credentials.connectionId);
       lastError = result.error;

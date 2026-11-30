@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { createErrorResult } from "../utils/error.js";
+import { createErrorResult, parseUpstreamError } from "../utils/error.js";
 import { transcribeGeminiLive } from "./geminiLiveStt.js";
 import { transcribeCodex } from "./codexStt.js";
 import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS } from "../config/providerModels.js";
@@ -249,7 +249,10 @@ async function transcribeOpenAICompatible(cfg, file, model, token, formData) {
     if (v !== null && v !== undefined && v !== "") fd.append(k, v);
   }
   const res = await fetch(cfg.baseUrl, { method: "POST", headers: buildAuthHeaders(cfg, token), body: fd });
-  if (!res.ok) return upstreamError(res);
+  if (!res.ok) {
+    const { statusCode, message, upstreamError: upstream, resetsAtMs } = await parseUpstreamError(res);
+    return { ...createErrorResult(statusCode, message, resetsAtMs), upstreamError: upstream };
+  }
   const ct = res.headers.get("content-type") || "application/json";
   const txt = await res.text();
   return { success: true, response: new Response(txt, { status: 200, headers: { "Content-Type": ct, "Access-Control-Allow-Origin": "*" } }) };
