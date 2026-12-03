@@ -11,6 +11,7 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import types
 from urllib.request import urlopen
@@ -20,7 +21,7 @@ SOURCES = {
     "ponytail": ("DietrichGebert/ponytail", "7801d061243d7b753bad0e0b3c057cd250b11755",
                  ["benchmarks/agentic/tasks.py"]),
     "caveman": ("JuliusBrussee/caveman", "35c0b3066f039a5e49f07faec2585270da15e37f",
-                ["evals/prompts/fidelity.json", "evals/score_fidelity.py"]),
+                ["evals/prompts/fidelity.json", "evals/score_fidelity.py", "evals/snapshot_contract.py"]),
     "headroom": ("headroomlabs-ai/headroom", "ce0460cfa8598dc939243dbc7aec4b2d35f4e44a",
                  ["benchmarks/scenarios/tool_outputs.py"]),
     "rtk": ("rtk-ai/rtk", "b3693b49c56ce2bf8d6529600a8a586345a6f226",
@@ -55,7 +56,11 @@ def materialize(bundle):
 def module(directory, name):
     spec = importlib.util.spec_from_file_location(name, directory / (name+".py"))
     result = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(result)
+    sys.path.insert(0,str(directory))
+    try:
+        spec.loader.exec_module(result)
+    finally:
+        sys.path.pop(0)
     return result
 
 
@@ -188,7 +193,7 @@ print(json.dumps(run_tests()))
     return grade
 
 
-def models(directory, prompts, model_names, ask):
+def preflight(directory):
     tasks = module(directory, "tasks").TASKS
     for key in CODING_CASES:
         task=tasks[key]
@@ -199,6 +204,17 @@ def models(directory, prompts, model_names, ask):
     cases=json.loads((directory/"fidelity.json").read_text())["cases"]
     fidelity={item["id"]:item for item in cases}
     score=module(directory,"score_fidelity").check
+    for case_id in FIDELITY_CASES:
+        case=fidelity[case_id]
+        for outcome in ("pass","fail"):
+            for example in case["examples"][outcome]:
+                if bool(score(example,case["checks"])) != (outcome=="fail"):
+                    raise ValueError("Caveman public scoring examples disagree for "+case_id)
+    return tasks, fidelity, score
+
+
+def models(prepared, prompts, model_names, ask):
+    tasks, fidelity, score=prepared
     queue=[]
     # Interleave the baseline and levels rather than running one level in a single time window.
     for repeat in range(2):

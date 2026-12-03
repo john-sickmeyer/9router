@@ -486,6 +486,7 @@ def qualify_fixed(bundle,worker,key,quality,individual,public,codec):
         trials=evaluate(tools)
         expert=independent(tools)
     quality["independentBenchmarks"]=expert
+    quality["fixedTrials"]=trials
     if regressions(expert): raise RuntimeError("Fixed settings regressed against public expert answers: "+str(regressions(expert)))
     failures=[(r["profile"],r["model"],r["variant"]) for r in trials if not r["correct"]]
     if failures: raise RuntimeError("Cross-domain fixed configuration failed: "+str(failures))
@@ -532,6 +533,7 @@ def main():
         invariants=structural(bundle,worker,url)
         sources=benchmarks.materialize(bundle)
         public_dir=bundle/"public-benchmarks"
+        prepared=benchmarks.preflight(public_dir)
         public_structural=benchmarks.structural(public_dir,worker)
         with sqlite3.connect((DATA/"db/data.sqlite").as_uri()+"?mode=ro",uri=True) as db:
             row=db.execute("select key from apiKeys where name=? and isActive=1 and accessRestricted=0",("Default Key",)).fetchone()
@@ -542,14 +544,43 @@ def main():
                 options=[("off","full"),*choices]
                 for mode,level in (options if i==0 else reversed(options)):
                     queue.extend((domain,mode,i,level,model) for model in MODELS)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results=list(pool.map(lambda args:measure(bundle,worker,row[0],*args),queue))
+        # Reuse a finished stage only for an identical release during a short retry
+        # window. This avoids charging the same comparisons after an unrelated failure.
+        fingerprint=hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()
+        cache_dir=bundle.parent.parent/"qualification-checkpoints"
+        cache_dir.mkdir(mode=0o700,exist_ok=True)
+        checkpoint=cache_dir/(fingerprint+".json")
+        gateway=(Path.home()/"Library/Application Support/9router-studio/current").resolve().name
+        state={"startedAt":time.time(),"gateway":gateway}
+        if checkpoint.is_file():
+            saved=json.loads(checkpoint.read_text())
+            if saved.get("gateway")==gateway and 0<=time.time()-saved.get("startedAt",0)<86400:
+                state=saved
+        def save_stage(name,results):
+            state[name]=results
+            temp=checkpoint.with_suffix(".tmp")
+            temp.write_text(json.dumps(state))
+            temp.replace(checkpoint)
+        results=state.get("individual")
+        if results is None:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results=list(pool.map(lambda args:measure(bundle,worker,row[0],*args),queue))
+            save_stage("individual",results)
+        print("Individual configuration comparisons complete:",len(results),flush=True)
         quality=decide(results)
         def ask(system,question,model):
             return query(row[0],str(uuid.uuid4()),{"instructions":system,"input":[message("user",question)]},model,"xhigh")
-        public=benchmarks.models(public_dir,json.loads((bundle/"prompts.json").read_text()),MODELS,ask)
+        public=state.get("public")
+        if public is None:
+            public=benchmarks.models(prepared,json.loads((bundle/"prompts.json").read_text()),MODELS,ask)
+            save_stage("public",public)
+        print("Published model comparisons complete:",len(public),flush=True)
         quality["publicBenchmarks"]={"sources":sources,"structural":public_structural,"modelTrials":public}
-        qualify_fixed(bundle,worker,row[0],quality,results,public,codec)
+        try:
+            qualify_fixed(bundle,worker,row[0],quality,results,public,codec)
+        finally:
+            if "fixedTrials" in quality: save_stage("fixedReview",quality["fixedTrials"])
+            if "independentBenchmarks" in quality: save_stage("independentReview",quality["independentBenchmarks"])
         quality.update(models=list(MODELS),headroomCodec=codec,codecTrialSavings=codec_trials,structural=invariants,measurements=results,testedAt=time.time())
         (bundle/"quality.json").write_text(json.dumps(quality,indent=2)+"\n")
         print(json.dumps(quality["fixedSettings"]),flush=True)
