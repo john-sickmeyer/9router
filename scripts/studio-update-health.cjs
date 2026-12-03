@@ -1,7 +1,8 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 
-const STALE_SECONDS = 3 * 3600;
+// Allow a daily check two hours of grace, including the fall clock change.
+const STALE_SECONDS = 26 * 3600;
 const PAUSE_WARNING_SECONDS = 2 * 3600;
 const DEFER_WARNING_SECONDS = 6 * 3600;
 

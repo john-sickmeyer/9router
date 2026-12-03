@@ -36,7 +36,7 @@ export default function StudioUpdateHealth({ details = false }) {
       <dl className="grid gap-3 text-sm sm:grid-cols-3">
         <div><dt className="text-text-muted">Latest upstream checked</dt><dd>{health?.upstreamTag || "Unknown"}</dd></div>
         <div><dt className="text-text-muted">Last check</dt><dd>{health?.lastCheck ? new Date(health.lastCheck * 1000).toLocaleString() : "No recorded check"}</dd></div>
-        <div><dt className="text-text-muted">Schedule</dt><dd>Hourly, with a 15-minute watchdog</dd></div>
+        <div><dt className="text-text-muted">Schedule</dt><dd>Daily, with a local health check every 15 minutes</dd></div>
       </dl>
       {health?.error && <p className="text-sm break-words">Last failure: {health.error}</p>}
       {health?.deferredReason && <p className="text-sm break-words">Waiting: {health.deferredReason}</p>}

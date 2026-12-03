@@ -1,0 +1,4 @@
+{
+  "router": { "Hour": 4, "Minute": 0 },
+  "tokenSavers": { "Hour": 4, "Minute": 30 }
+}

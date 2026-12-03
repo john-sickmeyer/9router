@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Studio-owned hourly updater: merge stable tags, validate, drain, activate, back up Git."""
+"""Studio-owned daily updater: merge stable tags, validate, drain, activate, back up Git."""
 import argparse
 import fcntl
 import importlib.util
@@ -19,7 +19,6 @@ ROOT = pathlib.Path.home() / 'Library/Application Support/9router-studio'
 LABEL = 'com.sickmeyer.9router-autoupdate'
 TAG_PREFIX = 'refs/studio-upstream-tags/'
 STABLE = re.compile(r'^v(\d+)\.(\d+)\.(\d+)$')
-INTERVAL = 3600
 RETRY_DELAY = 6 * 3600
 
 
@@ -294,8 +293,9 @@ def install(root=ROOT):
     script = root / 'source/scripts/studio-autoupdate.py'
     if not script.is_file(): raise RuntimeError('Install the committed updater in the Studio source checkout first')
     path = pathlib.Path.home() / 'Library/LaunchAgents' / (LABEL + '.plist')
+    calendar = json.loads(pathlib.Path(__file__).with_name('studio-release-schedule.json').read_text())['router']
     spec = {'Label': LABEL, 'ProgramArguments': ['/usr/bin/caffeinate', '-i', '/usr/bin/python3', str(script)],
-        'WorkingDirectory': str(root / 'source'), 'RunAtLoad': True, 'StartInterval': INTERVAL,
+        'WorkingDirectory': str(root / 'source'), 'StartCalendarInterval': calendar,
         'ProcessType': 'Background', 'Nice': 10, 'LowPriorityIO': True, 'ExitTimeOut': 120,
         'EnvironmentVariables': {'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'GIT_TERMINAL_PROMPT': '0'},
         'StandardOutPath': str(work / 'launchd.log'), 'StandardErrorPath': str(work / 'launchd.log')}
@@ -306,7 +306,7 @@ def install(root=ROOT):
         raise RuntimeError('Updater is already loaded; unload it after its current run before reinstalling')
     path.write_bytes(plistlib.dumps(spec))
     subprocess.run(['launchctl', 'bootstrap', domain, str(path)], check=True)
-    print(f'Installed hourly Studio updater: {path}')
+    print(f'Installed daily Studio updater: {path}')
 
 
 if __name__ == '__main__':

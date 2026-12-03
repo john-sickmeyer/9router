@@ -4,6 +4,7 @@ import io
 import importlib.util
 import json
 import pathlib
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,32 @@ class Release:
         if self.fail: raise RuntimeError('Candidate failed health; rolled back')
         self.activations.append(revision)
         self.revision = revision
+
+
+class ReleaseScheduleTest(unittest.TestCase):
+    def test_both_installers_register_one_daily_calendar_event(self):
+        saver_spec = importlib.util.spec_from_file_location('saver_schedule', SCRIPTS / 'studio-saver-update.py')
+        saver = importlib.util.module_from_spec(saver_spec)
+        saver_spec.loader.exec_module(saver)
+        with tempfile.TemporaryDirectory() as directory:
+            home = pathlib.Path(directory)
+            agents = home / 'Library/LaunchAgents'
+            agents.mkdir(parents=True)
+            root = home / 'studio'
+            script = root / 'source/scripts/studio-autoupdate.py'
+            script.parent.mkdir(parents=True)
+            script.touch()
+            def launchctl(args, **kwargs):
+                return subprocess.CompletedProcess(args, 1 if args[1] == 'print' else 0)
+            with mock.patch.object(pathlib.Path, 'home', return_value=home), mock.patch.object(
+                    subprocess, 'run', side_effect=launchctl), contextlib.redirect_stdout(io.StringIO()):
+                module.install(root)
+                saver.schedule()
+            for label, minute in [(module.LABEL, 0), (saver.LABEL, 30)]:
+                config = plistlib.loads((agents / (label + '.plist')).read_bytes())
+                self.assertEqual(config['StartCalendarInterval'], {'Hour': 4, 'Minute': minute})
+                self.assertNotIn('StartInterval', config)
+                self.assertFalse(config.get('RunAtLoad', False))
 
 
 class UpdateTest(unittest.TestCase):

@@ -36,14 +36,13 @@ class Watchdog:
         domain = f'gui/{os.getuid()}'
         target = domain + '/' + UPDATER
         loaded = subprocess.run(['launchctl', 'print', target], capture_output=True, timeout=15)
-        if loaded.returncode == 0:
-            subprocess.run(['launchctl', 'kickstart', target], check=True, capture_output=True, timeout=15)
-        else:
+        if loaded.returncode != 0:
             plist = pathlib.Path.home() / 'Library/LaunchAgents' / (UPDATER + '.plist')
             configuration = plistlib.loads(plist.read_bytes())
             if configuration.get('Label') != UPDATER or str(self.root / 'source/scripts/studio-autoupdate.py') not in configuration.get('ProgramArguments', []):
                 raise RuntimeError('Updater LaunchAgent does not match the Studio installation')
             subprocess.run(['launchctl', 'bootstrap', domain, str(plist)], check=True, capture_output=True, timeout=15)
+        subprocess.run(['launchctl', 'kickstart', target], check=True, capture_output=True, timeout=15)
 
     def notify(self, message):
         script = 'on run argv\ndisplay notification (item 1 of argv) with title "9Router updates"\nend run'
@@ -61,7 +60,7 @@ class Watchdog:
             self.state.update(lastCheck=now, status=health['status'])
             recovered = False
             paused = (self.work / 'paused').exists()
-            if health.get('stale') and not paused and now - self.state.get('lastRecovery', 0) >= 3600:
+            if health.get('stale') and not paused and now - self.state.get('lastRecovery', 0) >= 24 * 3600:
                 with (self.work / 'update.lock').open('a') as update_lock:
                     try:
                         fcntl.flock(update_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

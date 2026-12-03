@@ -10,9 +10,12 @@ describe("Studio automatic update health", () => {
     expect(summarize(healthy)).toMatchObject({ status: "up-to-date", severity: "ok", needsAttention: false });
     expect(summarize(healthy, { revision: "other" }).needsAttention).toBe(true);
   });
-  it.each([null, {}, { ...healthy, lastCheck: now - 10801 }, { ...healthy, lastCheck: now + 301 }])
+  it.each([null, {}, { ...healthy, lastCheck: now - (26 * 3600 + 1) }, { ...healthy, lastCheck: now + 301 }])
   ("detects missing, stale, and invalid scheduler timestamps", state => {
     expect(summarize(state)).toMatchObject({ status: "stale", stale: true, needsAttention: true });
+  });
+  it.each([3, 23, 25, 26])("keeps a daily check healthy when it is %i hours old", hours => {
+    expect(summarize({ ...healthy, lastCheck: now - hours * 3600 })).toMatchObject({ stale: false, needsAttention: false });
   });
   it("retains a merge failure across a temporary deferral", () => {
     expect(summarize({ ...healthy, status: "deferred", deferredReason: "Release lock held",

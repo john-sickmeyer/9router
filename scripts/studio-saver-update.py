@@ -292,8 +292,9 @@ def schedule():
     plist = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
     log = Path.home() / "Library/Logs/9router-token-saver-updates.log"
     canonical = Path.home() / "Library/Application Support/9router-studio/source/scripts/studio-saver-update.py"
-    spec = {"Label": LABEL, "ProgramArguments": ["/usr/bin/python3", str(canonical)], "RunAtLoad": True,
-            "StartInterval": 3600, "StandardOutPath": str(log), "StandardErrorPath": str(log),
+    calendar = json.loads(HERE.joinpath("studio-release-schedule.json").read_text())["tokenSavers"]
+    spec = {"Label": LABEL, "ProgramArguments": ["/usr/bin/python3", str(canonical)],
+            "StartCalendarInterval": calendar, "StandardOutPath": str(log), "StandardErrorPath": str(log),
             "EnvironmentVariables": {"PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"}}
     domain = "gui/" + str(os.getuid())
     encoded = plistlib.dumps(spec)

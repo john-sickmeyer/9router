@@ -42,6 +42,16 @@ class WatchdogTest(unittest.TestCase):
         self.job.recover_scheduler.assert_called_once()
         self.job.notify.assert_called_once()
 
+    def test_watchdog_recovery_cannot_turn_a_daily_check_into_hourly_polling(self):
+        self.stale()
+        self.job.state['lastRecovery'] = 100_000
+        with mock.patch.object(module.time, 'time', return_value=100_000 + 23 * 3600):
+            self.job.run()
+        self.job.recover_scheduler.assert_not_called()
+        with mock.patch.object(module.time, 'time', return_value=100_000 + 24 * 3600):
+            self.job.run()
+        self.job.recover_scheduler.assert_called_once()
+
     def test_does_not_restart_a_busy_or_paused_updater(self):
         self.stale()
         with (self.job.work / 'update.lock').open('a') as lock:
@@ -95,6 +105,19 @@ class WatchdogTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'does not match'):
                 module.Watchdog.recover_scheduler(self.job)
         run.assert_called_once()
+
+    def test_reloaded_calendar_agent_runs_the_overdue_check(self):
+        directory = self.job.root / 'Library/LaunchAgents'
+        directory.mkdir(parents=True)
+        plist = directory / (module.UPDATER + '.plist')
+        plist.write_bytes(plistlib.dumps({'Label': module.UPDATER, 'ProgramArguments': [
+            str(self.job.root / 'source/scripts/studio-autoupdate.py')]}))
+        def launchctl(args, **kwargs):
+            return subprocess.CompletedProcess(args, 1 if args[1] == 'print' else 0)
+        with mock.patch.object(module.pathlib.Path, 'home', return_value=self.job.root), mock.patch.object(
+                module.subprocess, 'run', side_effect=launchctl) as run:
+            module.Watchdog.recover_scheduler(self.job)
+        self.assertEqual([call.args[0][1] for call in run.call_args_list], ['print', 'bootstrap', 'kickstart'])
 
     def test_notification_failure_does_not_claim_delivery(self):
         self.stale()
