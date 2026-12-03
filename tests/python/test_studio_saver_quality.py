@@ -25,7 +25,7 @@ class QualityOracles(unittest.TestCase):
 
     def test_independent_money_and_price_boundaries(self):
         cases=q.tasks(0)
-        self.assertEqual(cases["finance"][2],{"rows":5,"total":"99.46","invoice_ids":["A","B","C","C","E"]})
+        self.assertEqual(cases["finance"][2],{"rows":5,"total":"99.46","invoice_ids":["A","B","C","C","E"],"total_eur":None})
         quotes=cases["pricing"][2]
         self.assertEqual([(r["qty"],r["unit"],r["total"]) for r in quotes],
                          [(9,"12.50","115.31"),(10,"10.25","105.06"),(49,"10.25","514.81"),(50,"8.75","448.44")])

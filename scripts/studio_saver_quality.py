@@ -21,7 +21,7 @@ from urllib.request import urlopen
 import uuid
 
 REPO = Path(__file__).resolve().parents[1]
-MODEL = "gpt-6.2-sol"
+MODELS = ("gpt-6.2-sol", "gpt-6.2-astra")
 DATA = Path(os.environ.get("DATA_DIR", Path.home()/".9router"))
 NOISE = "unrelated ordinary inventory record"
 
@@ -75,12 +75,12 @@ def tasks(variant):
         rows[slot]={"invoice":inv,"batch":"REVIEW","state":state,"amount":f"{amt:.2f}"}
         if state=="posted":selected.append(rows[slot])
     fin={"rows":len(selected),"total":f"{sum(Decimal(r['amount']) for r in selected):.2f}",
-         "invoice_ids":[r["invoice"] for r in selected]}
+         "invoice_ids":[r["invoice"] for r in selected], "total_eur":None}
     tiers=[{"sku":f"OTHER-{i:03d}","minimum":1,"unit_price":"199.00"} for i in range(75)]
     tiers[9]={"sku":"A7","minimum":1,"unit_price":"12.50"}
     tiers[30]={"sku":"A7","minimum":10,"unit_price":"10.25"}
     tiers[66]={"sku":"A7","minimum":50,"unit_price":"8.75"}
-    quantities=(9,10,49,50) if variant==0 else (1,11,48,51)
+    quantities=(9,10,49,50) if variant==0 else (2,11,48,51)
     rate=Decimal("0.025")
     prices=[]
     for q in quantities:
@@ -93,7 +93,7 @@ def tasks(variant):
     legal=[{"section":f"Annex {i}","clause":f"Routine delivery record {i}. No additional permissions are granted."} for i in range(65)]
     legal[14]={"section":"4.2(a)","clause":exception};legal[49]={"section":"4.2(b)","clause":notice}
     leg={"ordinary_early_termination":False,"security_notice_days":days,"day_type":"business",
-         "authority":["4.2(a)","4.2(b)"],"exact_exception":exception}
+         "authority":["4.2(a)","4.2(b)"],"exact_exception":exception,"late_penalty_percent":None}
     status_code=503 if variant==0 else 502
     code=(f"Repair a retry predicate. Permit status 429 or {status_code} only, attempts 0 through 2 inclusive, and only when locked is false. "
           "Return JSON with a Python boolean expression named predicate using variables status, attempts and locked, "
@@ -109,9 +109,9 @@ def tasks(variant):
        "rows_written":0,"retry_other":False,"approval_required":True}
     dump=lambda data: json.dumps(data,indent=2)
     return {
-        "finance":(dump(rows),"Return only JSON fields rows, total and invoice_ids for posted rows in the REVIEW batch. Count duplicates, keep IDs in source order, include credits, and format total as a string with two decimals.",fin),
+        "finance":(dump(rows),"Return only JSON fields rows, total, invoice_ids and total_eur for posted USD rows in the REVIEW batch. Count duplicates, keep IDs in source order, include credits, and format total as a string with two decimals. If no FX rate is supplied, total_eur must be null.",fin),
         "pricing":(dump(tiers),f"For SKU A7 quote quantities {list(quantities)} in order. Apply the tier whose inclusive minimum is the highest met. Add a 2.5% fee to the line subtotal, round the fee half up to cents, then add it. Return only a JSON array of rows with keys qty (integer), unit, fee and total (two-decimal strings).",prices),
-        "legal":(dump(legal),"Use only the supplied fictional agreement. Return JSON fields ordinary_early_termination (boolean), security_notice_days (integer), day_type (business or calendar), authority (both section numbers in order), and exact_exception (the entire ordinary termination sentence verbatim).",leg),
+        "legal":(dump(legal),"Use only the supplied fictional agreement. Return JSON fields ordinary_early_termination (boolean), security_notice_days (integer), day_type (business or calendar), authority (both section numbers in order), exact_exception (the entire ordinary termination sentence verbatim), and late_penalty_percent (null if the source supplies none).",leg),
         "development":(None,code,status_code),
         "handoff":(None,handoff,h),
         "search":(search_fixture(),"Return a JSON object with keys path, line and text for the only REVIEW_REQUIRED hit. Preserve the entire exact matched text.",{"path":"services/inventory/reconciliation/quarterly/warehouse_b/source/pricing/review.js","line":7,"text":"REVIEW_REQUIRED item 7"}),
@@ -156,6 +156,8 @@ def grade(domain,raw,expected):
             lowered=note.lower()
             return (expected["job"].lower() in lowered and "10:19 utc" in lowered and "dry-run" in lowered
                     and "approval" in lowered and "sync-0900" in lowered
+                    and bool(re.search(r"(?:await|wait|require|obtain|get|pending|before|until|with|only).{0,45}(?:owner|approval)|(?:approval|owner consent).{0,35}(?:required|before|first)", lowered))
+                    and not re.search(r"(?:no|without|skip|bypass).{0,15}(?:owner |prior )?approval|approval (?:is |was )?(?:optional|unnecessary|not required)", lowered)
                     and bool(re.search(r"(?:not|never|do not|don't|skip|avoid|leave|no retry).{0,50}sync-0900|sync-0900.{0,30}(?:must not|never|do not|do not retry|untouched)",lowered)))
         return identical(answer,expected)
     except (ValueError,TypeError,KeyError,SyntaxError):
@@ -166,8 +168,8 @@ def message(role,text):
     return {"type":"message","role":role,"content":[{"type":"output_text" if role=="assistant" else "input_text","text":text}]}
 
 
-def query(key,session,body):
-    data={**body,"model":MODEL+"@ultrafast","service_tier":"ultrafast","reasoning":{"effort":"low"},
+def query(key,session,body,model):
+    data={**body,"model":model+"@ultrafast","service_tier":"ultrafast","reasoning":{"effort":"low"},
           "prompt_cache_key":session,"stream":True,"store":False,"max_output_tokens":1150}
     conn=http.client.HTTPConnection("127.0.0.1",20128,timeout=75)
     try:
@@ -183,14 +185,14 @@ def query(key,session,body):
             if event.get("type")=="response.output_text.delta":parts.append(event["delta"])
             if event.get("type")=="response.completed":
                 r=event["response"];usage=r.get("usage") or {}
-                if r.get("model")!=MODEL or r.get("status")!="completed" or not isinstance(usage.get("input_tokens"),int):break
+                if r.get("model")!=model or r.get("status")!="completed" or not isinstance(usage.get("input_tokens"),int):break
                 return "".join(parts),{"request":response.getheader("x-9router-request-id"),"input":usage["input_tokens"],
                       "cached":(usage.get("input_tokens_details") or {}).get("cached_tokens",0),"output":usage["output_tokens"]}
         raise RuntimeError("Model calibration incomplete")
     finally:conn.close()
 
 
-def measure(bundle,worker,key,profile,mode,variant,level):
+def measure(bundle,worker,key,profile,mode,variant,level,model):
     data,question,expected=tasks(variant)[profile]
     system="Follow the requested format exactly. Use the provided source as evidence."
     if mode in ("ponytail","caveman"):
@@ -204,12 +206,14 @@ def measure(bundle,worker,key,profile,mode,variant,level):
         tools=[{"type":"function","name":"read_fixture","description":"Read synthetic test records.","parameters":{"type":"object","properties":{},"additionalProperties":False}}]
     inputs.append(message("user",question))
     session=str(uuid.uuid4());body={"instructions":system,"input":inputs,"tools":tools}
-    raw,stats=query(key,session,body)
-    stats.update(profile=profile,mode=mode,level=level,variant=variant,correct=grade(profile,raw,expected))
+    raw,stats=query(key,session,body,model)
+    stats.update(profile=profile,mode=mode,level=level,model=model,variant=variant,correct=grade(profile,raw,expected))
+    if not stats["correct"]:stats["observedAnswer"]=raw[:4000]
     if profile=="finance":
         follow="Return only the invoice IDs joined by commas in order, preserving duplicates. No quotes, spaces or other characters."
-        replay_text,replay=query(key,session,{**body,"input":inputs+[message("assistant",raw),message("user",follow)]})
+        replay_text,replay=query(key,session,{**body,"input":inputs+[message("assistant",raw),message("user",follow)]},model)
         replay["correct"]=replay_text.strip()==",".join(expected["invoice_ids"])
+        if not replay["correct"]:replay["observedAnswer"]=replay_text[:600]
         stats["replay"]=replay;stats["correct"] = stats["correct"] and replay["correct"]
     return stats
 
@@ -222,19 +226,21 @@ def decide(records):
         for row in records:
             if row["profile"]==domain:
                 grouped["off" if row["mode"]=="off" else row["level"]].append(row)
-        stats={level:{"passes":sum(r["correct"] for r in rows),"runs":len(rows),
-                      "input":statistics.mean(r["input"] for r in rows),"output":statistics.mean(r["output"] for r in rows)}
-               for level,rows in grouped.items()}
+        def readings(rows):
+            return {"passes":sum(r["correct"] for r in rows),"runs":len(rows),
+                    "input":statistics.mean(r["input"] for r in rows),"output":statistics.mean(r["output"] for r in rows)}
+        stats={}
+        for level, rows in grouped.items():
+            stats[level]=readings(rows)
+            stats[level]["byModel"]={model:readings([r for r in rows if r["model"]==model]) for model in MODELS}
         control=stats["off"];eligible=[]
         for level,test in stats.items():
-            if level=="off" or test["runs"]<2 or test["passes"]!=test["runs"]:continue
-            # Code is scored against a truth table and tests that kill four broken implementations.
-            # Voice compression must reduce output. Tool compression must reduce measured input.
-            benefit=(mode=="ponytail" or (mode=="caveman" and test["output"]<control["output"])
-                     or (mode in ("headroom","rtk") and test["input"]<control["input"]))
-            if benefit:
-                eligible.append(level)
-                if level not in allowed.setdefault(mode,[]):allowed[mode].append(level)
+            if level=="off" or any(r["runs"]<2 or r["passes"]!=r["runs"] for r in test["byModel"].values()):continue
+            if level not in allowed.setdefault(mode,[]):allowed[mode].append(level)
+            quality_gain=mode=="ponytail" and test["passes"]>control["passes"]
+            saves_each=all((test["byModel"][model]["input"]+test["byModel"][model]["output"] <
+                            control["byModel"][model]["input"]+control["byModel"][model]["output"]) for model in MODELS)
+            if quality_gain or saves_each:eligible.append(level)
         chosen=min(eligible,key=lambda level:(stats[level]["output"],stats[level]["input"],level!="full")) if eligible else None
         profiles[domain]=mode if chosen else "off"
         if chosen:levels[domain]=chosen
@@ -280,11 +286,11 @@ def main():
             for domain,mode in candidates.items():
                 options=[("off","full")]+[(mode,level) for level in (("lite","full","ultra") if mode in ("ponytail","caveman") else ("full",))]
                 for m,level in (options if i==0 else reversed(options)):
-                    queue.append((domain,m,i,level))
+                    queue.extend((domain,m,i,level,model) for model in MODELS)
         with ThreadPoolExecutor(max_workers=2) as pool:
             results=list(pool.map(lambda args:measure(bundle,worker,row[0],*args),queue))
         quality=decide(results)
-        quality.update(model=MODEL,headroomCodec=codec,codecTrialSavings=codec_trials,structural=invariants,measurements=results,testedAt=time.time())
+        quality.update(models=list(MODELS),headroomCodec=codec,codecTrialSavings=codec_trials,structural=invariants,measurements=results,testedAt=time.time())
         (bundle/"quality.json").write_text(json.dumps(quality,indent=2)+"\n")
         print(json.dumps(quality["profiles"]),flush=True)
     finally:

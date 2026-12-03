@@ -134,7 +134,7 @@ def install_files(candidate, releases):
     output = subprocess.check_output([str(candidate / "rtk"), "--version"], timeout=5, text=True).strip()
     if output != "rtk " + releases["rtk"]["tag"].lstrip("v"):
         raise ValueError("Unexpected RTK executable version")
-    (candidate / "python").symlink_to(python_runtime(releases["headroom"]))
+    (candidate / "runtime").symlink_to(python_runtime(releases["headroom"]).parents[1])
     shutil.copy2(HERE / "studio-headroom.py", candidate / "worker.py")
 
 
@@ -189,7 +189,7 @@ def update(check_only=False):
                            "HEADROOM_CCR_SQLITE_PATH": str(Path(scratch)/"test.sqlite"),
                            "TIKTOKEN_CACHE_DIR": str(DATA / "headroom/cache/tiktoken"),
                            "STUDIO_RTK_BINARY": str(candidate / "rtk")}
-                    subprocess.run([str(candidate/"python"), str(HERE/"studio_saver_quality.py"), str(candidate)],
+                    subprocess.run([str(candidate/"runtime/bin/python"), str(HERE/"studio_saver_quality.py"), str(candidate)],
                                    check=True, env=env, timeout=1200)
                     if not (candidate / "quality.json").is_file():
                         raise ValueError("Candidate has no quality decision")

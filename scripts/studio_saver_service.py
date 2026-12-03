@@ -44,7 +44,7 @@ def worker(revision):
         else:
             quality = json.loads((directory / "quality.json").read_text())
             env = {**os.environ, "STUDIO_RTK_BINARY": str(directory / "rtk"), "STUDIO_SAVER_CODEC": quality["headroomCodec"]}
-            child = subprocess.Popen([str(directory / "python"), "-u", str(directory / "worker.py"), "--port", "0"],
+            child = subprocess.Popen([str(directory / "runtime/bin/python"), "-u", str(directory / "worker.py"), "--port", "0"],
                                      stdout=subprocess.PIPE, env=env)
             try:
                 if not select.select([child.stdout], [], [], 15)[0]:

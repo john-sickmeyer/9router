@@ -13,12 +13,12 @@ function release(id, choice = "ponytail") {
   mkdirSync(dest, {recursive:true});
   for (const [file, data] of Object.entries({
     "manifest.json": { versions: { ponytail: "v5.3.3" } },
-    "quality.json": { profiles: { general: "headroom", development: choice, legal: "off" }, allowed: { ponytail: ["full"], headroom: ["full"] }, levels: {development:"full"} },
+    "quality.json": { models: ["gpt-6.2-sol","gpt-6.2-astra"], profiles: { general: "headroom", development: choice, legal: "off" }, allowed: { ponytail: ["full"], headroom: ["full"] }, levels: {development:"full"} },
     "prompts.json": { ponytail: {full: "Official " + id[0] + "\n\nKeep all callers."} },
   })) writeFileSync(path.join(dest, file), JSON.stringify(data));
 }
 function activate(id) { try { unlinkSync(path.join(root,"current")); } catch {} symlinkSync(path.join("releases", id),path.join(root,"current")); }
-function select(session, body=first, extra={}) { return selectStudioSaver({root, body, headers: {session_id:session,...extra}, apiKey:"fixture", settings:{managed:true}}); }
+function select(session, body=first, extra={}) { return selectStudioSaver({root, body, headers: {session_id:session,...extra}, apiKey:"fixture",model:"gpt-6.2-sol",provider:"codex", settings:{managed:true}}); }
 beforeEach(() => { root=mkdtempSync(path.join(tmpdir(),"studio-saver-policy-")); release(a);release(b,"off");activate(a); });
 afterEach(() => rmSync(root, {recursive:true,force:true}));
 it("pins both release and mode across continuation, activation, and rollback", () => {

@@ -154,7 +154,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     || body.thinking?.type === "adaptive" || body.thinking?.type === "enabled"
     || body.messages?.some?.((m) => Array.isArray(m?.content) && m.content.some((c) => c?.signature || c?.type === "redacted_thinking")));
   const managedSaver = managedStudio && !protectedClaude ? selectStudioSaver({
-    body, headers: clientRawRequest?.headers, apiKey,
+    body, headers: clientRawRequest?.headers, apiKey, model: upstreamModel, provider,
     settings: { managed: studioSaverManaged, verified: headroomVerifiedLossless, headroom: headroomEnabled,
       rtk: rtkEnabled, caveman: cavemanEnabled, cavemanLevel, ponytail: ponytailEnabled, ponytailLevel },
   }) : null;

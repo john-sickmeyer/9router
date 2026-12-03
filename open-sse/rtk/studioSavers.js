@@ -60,7 +60,7 @@ function selection(quality, domain, settings) {
   return quality.allowed[requested]?.includes(level) ? [requested, level] : ["off", "full"];
 }
 
-export function selectStudioSaver({ body, headers = {}, apiKey, settings, root = studioSaverRoot() }) {
+export function selectStudioSaver({ body, headers = {}, apiKey, model, provider, settings, root = studioSaverRoot() }) {
   try {
     if (headers["x-9router-token-saver"]?.toLowerCase() === "off") return null;
     if (!settings.managed && !(settings.headroom || settings.rtk || settings.caveman || settings.ponytail)) return null;
@@ -76,7 +76,8 @@ export function selectStudioSaver({ body, headers = {}, apiKey, settings, root =
       try { pin = readlinkSync(file); } catch (error) {
         if (error.code !== "ENOENT") throw error;
         const current = bundle(root, active(root));
-        const [mode, level] = resumed ? ["off", "full"] : selection(current.quality, domain, settings);
+        const tested = ["codex", "openai"].includes(provider) && current.quality.models?.includes(model);
+        const [mode, level] = resumed || !tested ? ["off", "full"] : selection(current.quality, domain, settings);
         try { symlinkSync([current.id, mode, level].join("."), file); } catch (e) { if (e.code !== "EEXIST") throw e; }
         pin = readlinkSync(file);
       }
@@ -88,6 +89,7 @@ export function selectStudioSaver({ body, headers = {}, apiKey, settings, root =
     const [id, mode, level] = pin.split(".");
     if (mode === "off") return null;
     const pinned = bundle(root, id);
+    if (!["codex", "openai"].includes(provider) || !pinned.quality.models?.includes(model)) return null;
     if (!pinned.quality.allowed[mode]?.includes(level)) return null;
     return { id, mode, level, prompt: pinned.prompts[mode]?.[level],
       url: "http://127.0.0.1:8787/bundles/" + id + (mode === "rtk" ? "/rtk" : "") };
