@@ -42,14 +42,18 @@ function conversation(body) {
   const user = items.find((m) => m?.role === "user");
   const text = typeof body.input === "string" ? body.input : typeof user?.content === "string" ? user.content
     : user?.content?.find?.((part) => part?.type === "text" || part?.type === "input_text")?.text;
-  const command = typeof text === "string" ? /^\s*\/saver\s+(finance|pricing|legal|development|handoff|search|general|off)\b/i.exec(text)?.[1]?.toLowerCase() : null;
+  const match = typeof text === "string" ? /^\s*\/saver\s+(finance|pricing|legal|development|handoff|search|general|off)\b(?:[ \t]+(ponytail|caveman-data|caveman|headroom|rtk)\b(?:[ \t]+(lite|full|ultra)\b)?)?/i.exec(text) : null;
+  const command = match ? match.slice(1).filter(Boolean).join(":").toLowerCase() : null;
   const resumed = Boolean(body.previous_response_id) || items.some((m) => ["assistant", "tool", "function"].includes(m?.role)
     || ["function_call", "function_call_output", "reasoning", "custom_tool_call", "custom_tool_call_output"].includes(m?.type));
   return { command, resumed };
 }
 
-function selection(quality, domain, settings) {
-  if (domain === "off") return ["off", "full"];
+function selection(quality, requestedProfile, settings) {
+  const [domain, override, levelOverride = "full"] = requestedProfile.split(":");
+  if (domain === "off" || !domains.has(domain)) return ["off", "full"];
+  const permitted = (mode, level) => quality.safe?.[domain]?.includes(mode + ":" + level);
+  if (override) return permitted(override, levelOverride) ? [override, levelOverride] : ["off","full"];
   if (settings.managed) {
     const profile = domains.has(domain) ? domain : "general";
     return [quality.profiles[profile] || "off", quality.levels?.[profile] || "full"];
@@ -57,7 +61,7 @@ function selection(quality, domain, settings) {
   const requested = settings.verified ? (settings.headroom ? "headroom" : "off")
     : settings.ponytail ? "ponytail" : settings.caveman ? "caveman" : settings.rtk ? "rtk" : settings.headroom ? "headroom" : "off";
   const level = requested === "ponytail" ? settings.ponytailLevel : requested === "caveman" ? settings.cavemanLevel : "full";
-  return quality.allowed[requested]?.includes(level) ? [requested, level] : ["off", "full"];
+  return permitted(requested, level) ? [requested, level] : ["off", "full"];
 }
 
 export function selectStudioSaver({ body, headers = {}, apiKey, model, provider, settings, root = studioSaverRoot() }) {
@@ -67,6 +71,7 @@ export function selectStudioSaver({ body, headers = {}, apiKey, model, provider,
     const { command, resumed } = conversation(body);
     const domain = String(headers["x-9router-token-saver-profile"] || command || "general").toLowerCase();
     const session = extractClientSessionId(headers, body, "openai-platform", false);
+    const profile = domain.split(":")[0];
     let pin;
     if (session) {
       const key = createHash("sha256").update(JSON.stringify([apiKey || "", session])).digest("hex");
@@ -78,20 +83,21 @@ export function selectStudioSaver({ body, headers = {}, apiKey, model, provider,
         const current = bundle(root, active(root));
         const tested = ["codex", "openai"].includes(provider) && current.quality.models?.includes(model);
         const [mode, level] = resumed || !tested ? ["off", "full"] : selection(current.quality, domain, settings);
-        try { symlinkSync([current.id, mode, level].join("."), file); } catch (e) { if (e.code !== "EEXIST") throw e; }
+        try { symlinkSync([current.id, mode, level, profile].join("."), file); } catch (e) { if (e.code !== "EEXIST") throw e; }
         pin = readlinkSync(file);
       }
     } else {
       if (resumed) return null;
       const current = bundle(root, active(root));
-      pin = [current.id, ...selection(current.quality, domain, settings)].join(".");
+      pin = [current.id, ...selection(current.quality, domain, settings), profile].join(".");
     }
-    const [id, mode, level] = pin.split(".");
+    const [id, mode, level, pinnedProfile] = pin.split(".");
     if (mode === "off") return null;
     const pinned = bundle(root, id);
     if (!["codex", "openai"].includes(provider) || !pinned.quality.models?.includes(model)) return null;
     if (!pinned.quality.allowed[mode]?.includes(level)) return null;
+    if (!pinned.quality.transports?.[pinnedProfile]?.[mode + ":" + level]?.[model]?.includes(provider)) return null;
     return { id, mode, level, prompt: pinned.prompts[mode]?.[level],
-      url: "http://127.0.0.1:8787/bundles/" + id + (mode === "rtk" ? "/rtk" : "") };
+      url: "http://127.0.0.1:8787/bundles/" + id + (["rtk", "caveman-data"].includes(mode) ? "/" + mode : "") };
   } catch { return null; }
 }

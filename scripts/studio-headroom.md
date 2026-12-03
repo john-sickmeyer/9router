@@ -1,41 +1,17 @@
-# Verified Headroom on Studio
+# Studio token saver releases and qualification
 
-`studio-headroom.py` uses installed Headroom 0.41.0 `densify()` and independently
-decodes each candidate before accepting it. Equality preserves JSON values,
-types, array order and duplicate rows. JSON whitespace and object key order
-are not preserved. Duplicate object keys, fractional numeric literals,
-non-finite numbers, malformed JSON and non-JSON text pass through unchanged.
-Decimal amounts represented as JSON strings are eligible for compression.
+Studio checks the latest stable releases of Ponytail, Caveman, Headroom and RTK every hour. The release manifest records each official Git tag and commit. The installer verifies the Headroom wheel, RTK binary and Caveman engine against their upstream digests and verifies Caveman's signed checksums. Ponytail and Caveman prompt instructions come from their versioned upstream skill files.
 
-Only JSON arrays in tool text are eligible. User/system messages, reasoning,
-tool IDs, images, schemas and native protocol structure are not rewritten by
-the verified compression stage. This does not change other provider translators
-or restore content already truncated by a client/tool.
+Each change to an upstream release or the qualification fixtures triggers an isolated installation and calibration. Studio uses local protocol and round-trip tests and sends synthetic finance, pricing, legal, development, handoff and search problems through the normal model route. The graders calculate their own answers and validate field types, negation, duplicate rows, order, exact cents, threshold rounding, code behavior and continuation. A profile must pass both variants on each measured model. Automatic settings must also use fewer input and output tokens combined on both models or improve the graded code behavior. The live route requires a model and serving provider that qualified for that profile. Quality reports record the model, serving provider, tokens and each graded result.
 
-The bridge requires `verified-lossless-v1` and matching SHA-256 receipts for
-original and emitted text. Verification occurs inside the trusted local adapter;
-receipts bind that result to the request, not to an arbitrary remote service.
-Any timeout, invalid response, failed round trip or expansion retains originals.
-Both UTF-8 size and `cl100k_base` token count must shrink, including the format
-legend. Counts estimate savings; provider tokenization and billing may differ.
+New chats inherit the tested general setting. Start a chat with `/saver development`, `/saver finance`, `/saver pricing`, `/saver legal`, `/saver handoff` or `/saver search` to select that workload. API callers can set `x-9router-token-saver-profile`. An explicit setting such as `/saver development ponytail lite` applies only when it passed for that workload. Use `x-9router-token-saver: off` for a request-level opt-out. Existing chat histories retain their original configuration. New sessions retain their chosen release and settings across upgrades. Signed Claude/Fable replay uses its original protocol.
 
-Set `headroomVerifiedLossless: true`, `headroomEnabled: true`, and point
-`headroomUrl` at the adapter. Verified mode bypasses RTK, Caveman, Ponytail,
-custom prompt injection and PXPIPE, regardless of their individual switches.
-The adapter never runs code or ML compression. Installed extras can remain.
-Compression preserves data, not a guarantee of correct model reasoning.
+Headroom and Caveman table encoding accept an eligible tool-result array only after independently recovering its exact JSON values, types, order and duplicate rows. Object key order and whitespace may change. Duplicate object keys and fractional numeric literals pass through as submitted. RTK's native search filter must reconstruct every input byte. Both the UTF-8 size and the estimated token count must decrease. Timeout, truncation, invalid proof, expansion and unsupported content all preserve the original tool output. The original Studio mode named Verified lossless is the locally built Headroom adapter and verification bridge.
 
-Run from the source root, using the existing Headroom virtual environment:
+## Operations
 
-```sh
-~/.9router/headroom/bin/python scripts/studio-headroom.py --port 8788
-HEADROOM_TEST_URL=http://127.0.0.1:8788 ~/.9router/headroom/bin/python -m unittest discover -s tests/python -p test_headroom_lossless.py
-cd tests
-HEADROOM_TEST_URL=http://127.0.0.1:8788 ./node_modules/.bin/vitest run unit/studio-headroom-lossless.test.js unit/headroom*.test.js
-```
+The dashboard's Token Saver page shows the installed versions, current release and selected workload settings. Enable Release-tested settings to use the calibrated configuration. The hourly launchd service is `com.sickmeyer.9router-token-saver-updates`. Its source is `scripts/studio-saver-update.py`. It reuses verified immutable runtimes and records the outcome in `~/.9router/token-savers/status.json`. An unchanged release gets a health check. Failed qualification retains the previous release. A post-activation health failure restores it.
 
-Production launchd service `com.sickmeyer.headroom` runs an immutable copy under
-`~/.9router/headroom/verified/<release SHA>/server.py` on port 8787. `/health`
-reports the mode and disabled ML/code transforms. Prior settings and launchd
-configuration are backed up under `~/.9router/headroom/setup-backup/`.
-The standard Studio build/release scripts deploy the matching 9Router bridge.
+The loopback service `com.sickmeyer.headroom` runs `scripts/studio_saver_service.py` on port 8787. Its default endpoint follows the current release. Each pinned chat uses the corresponding versioned endpoint. Immutable bundles, including `manifest.json`, `quality.json`, prompts and workers, live under `~/.9router/token-savers/releases/`. Keep older bundles while chats reference them.
+
+The updater runs the October ledger and native replay regressions alongside the current test suite. The actual synthetic cases and independent graders are in `scripts/studio_saver_quality.py`. Studio's normal build and isolated candidate health checks also run before changes to the gateway enter production.

@@ -77,6 +77,32 @@ def verified_text(original, codec=None):
         return original
 
 
+CAVEMAN_MODE = "verified-caveman-v1"
+TOON_LEGEND = "TOON table: the bracketed count and field names describe the rows below in order.\n"
+
+
+def verified_caveman(original):
+    binary = os.environ.get("STUDIO_CAVEMAN_ENGINE")
+    if not binary or not 500 <= len(original) <= 2 * 1024 * 1024 or not original.lstrip().startswith("["):
+        return original
+    try:
+        expected = exact_json(original)
+        if not isinstance(expected, list) or not expected:
+            return original
+        def toon(operation, data):
+            return subprocess.run([binary, "toon", operation], input=data, capture_output=True,
+                                  check=True, timeout=2).stdout
+        compact = toon("encode", original.encode())
+        if exact_json(toon("decode", compact).decode()) != expected:
+            return original
+        candidate = TOON_LEGEND + compact.decode()
+        if len(candidate.encode()) < len(original.encode()) and token_count(candidate) < token_count(original):
+            return candidate
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pass
+    return original
+
+
 RTK_MODE = "verified-rtk-v1"
 SEARCH_ROW = re.compile(r"^([^:\r\n]+):([1-9][0-9]*):(.+)$")
 GROUP = re.compile(r"^\[file\] (.+) \(([0-9]+)\):$")
@@ -140,7 +166,8 @@ def compress(payload, mode=MODE):
     before = after = 0
     for message in messages:
         original = message["content"]
-        candidate = verified_search(original) if mode == RTK_MODE else verified_text(original)
+        transform = {RTK_MODE: verified_search, CAVEMAN_MODE: verified_caveman, MODE: verified_text}[mode]
+        candidate = transform(original)
         output.append({**message, "content": candidate})
         proofs.append({"original_sha256": digest(original), "compressed_sha256": digest(candidate)})
         before += token_count(original)
@@ -171,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
                          "checks": {"kompress": {"enabled": False}, "code_aware": {"enabled": False}}})
 
     def do_POST(self):
-        if self.path not in ("/v1/compress", "/rtk/v1/compress"):
+        if self.path not in ("/v1/compress", "/rtk/v1/compress", "/caveman-data/v1/compress"):
             self.reply(404, {"error": "Not found"})
             return
         try:
@@ -182,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError("Expected object")
-            result = compress(payload, RTK_MODE if self.path.startswith("/rtk/") else MODE)
+            result = compress(payload, {"/v1/compress": MODE, "/rtk/v1/compress": RTK_MODE, "/caveman-data/v1/compress": CAVEMAN_MODE}[self.path])
         except (ValueError, TypeError):
             self.reply(400, {"error": "Invalid verified compression request"})
             return

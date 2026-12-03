@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install and qualify stable upstream token-saver releases for the Studio router."""
 import argparse
+import base64
 import concurrent.futures
 import datetime
 import fcntl
@@ -108,7 +109,45 @@ def python_runtime(info):
     return (link / "bin/python").absolute()
 
 
+def caveman_engine(candidate, rel):
+    tag = source_file("caveman", rel, "packages/cli/BINARY_RELEASE").strip()
+    if not re.fullmatch(r"bin-v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        raise ValueError("Invalid Caveman companion release")
+    published = json.loads(fetch("https://api.github.com/repos/" + REPOS["caveman"] + "/releases/tags/" + tag))
+    if published["draft"] or published["tag_name"] != tag:
+        raise ValueError("Unpublished Caveman companion release")
+    checks = release_file(published, "checksums.txt")
+    signature = json.loads(release_file(published, "checksums.txt.keysig"))
+    proof = signature["messageSignature"]
+    if (signature["mediaType"] != "application/vnd.dev.sigstore.bundle.v0.3+json"
+            or proof["messageDigest"]["algorithm"] != "SHA2_256"
+            or base64.b64decode(proof["messageDigest"]["digest"], validate=True) != hashlib.sha256(checks).digest()):
+        raise ValueError("Invalid Caveman companion checksum signature envelope")
+    with tempfile.TemporaryDirectory(dir=candidate) as temp:
+        key, sig, sums = [Path(temp) / n for n in ("key", "signature", "checksums")]
+        key.write_text(source_file("caveman", rel, "packages/cli/BINARY_SIGNING_PUBKEY.pub"))
+        sig.write_bytes(base64.b64decode(proof["signature"], validate=True)); sums.write_bytes(checks)
+        subprocess.run(["/usr/bin/openssl", "dgst", "-sha256", "-verify", str(key), "-signature", str(sig), str(sums)],
+                       check=True, capture_output=True, timeout=10)
+    digests = {}
+    for line in checks.decode().splitlines():
+        value, name = line.split("  ", 1)
+        if name in digests or not re.fullmatch("[0-9a-f]{64}", value):
+            raise ValueError("Invalid Caveman checksum manifest")
+        digests[name] = value
+    if digests.get("RELEASE") != hashlib.sha256((tag+"\n").encode()).hexdigest():
+        raise ValueError("Caveman release binding mismatch")
+    name = "caveman-engine_darwin_" + ("arm64" if platform.machine()=="arm64" else "amd64")
+    binary = release_file(published, name)
+    if hashlib.sha256(binary).hexdigest() != digests.get(name):
+        raise ValueError("Caveman engine signature mismatch")
+    executable = candidate / "caveman-engine"
+    executable.write_bytes(binary); executable.chmod(0o700)
+    atomic_json(candidate / "caveman-engine.json", {"release":tag,"sha256":digests[name]})
+
+
 def install_files(candidate, releases):
+    caveman_engine(candidate, releases["caveman"])
     prompts = {}
     for tool in ("ponytail", "caveman"):
         rel = releases[tool]
@@ -143,11 +182,27 @@ def fingerprint(releases):
              "scripts/studio_saver_service.py", "open-sse/rtk/headroom.js", "open-sse/rtk/systemInject.js",
              "open-sse/rtk/studioSavers.js", "open-sse/handlers/chatCore.js", "tests/python/test_headroom_lossless.py",
              "tests/unit/studio-saver-policy.test.js", "tests/unit/studio-headroom-lossless.test.js",
-             "tests/python/test_studio_saver_quality.py", "tests/unit/studio-fable-replay.test.js"]
+             "tests/python/test_studio_saver_quality.py", "tests/python/test_studio_saver_update.py", "tests/unit/studio-fable-replay.test.js"]
     provenance = {tool: {"tag": rel["tag"], "sha": rel["sha"]} for tool, rel in releases.items()}
     digests = {p: hashlib.sha256((HERE.parent / p).read_bytes()).hexdigest() for p in paths}
     manifest = {"versions": {k: v["tag"] for k, v in provenance.items()}, "sources": provenance, "integration": digests}
     return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest(), manifest
+
+
+def service_health(prefix, manifest):
+    with urlopen("http://127.0.0.1:8787/" + prefix + "health", timeout=20) as response:
+        if response.headers.get("X-9Router-Saver-Service") != "managed":
+            raise ValueError("Unexpected local token saver service")
+        health = json.load(response)
+    if health.get("mode") != "verified-lossless-v1" or health.get("version") != manifest["versions"]["headroom"].lstrip("v"):
+        raise ValueError("Managed worker version mismatch")
+
+
+def change_current(bundle_id):
+    link = ROOT / "next"
+    link.unlink(missing_ok=True)
+    link.symlink_to(Path("releases") / bundle_id)
+    link.replace(ROOT / "current")
 
 
 def update(check_only=False):
@@ -172,7 +227,10 @@ def update(check_only=False):
                 parse = lambda t: tuple(map(int, SEMVER.fullmatch(t).groups()))
                 if parse(manifest["versions"][k]) < parse(tag):
                     raise ValueError("Upstream latest tag went backwards for " + k)
+        supervised = (ROOT / "service-managed").exists()
         if state.get("active") == bundle_id:
+            if supervised:
+                service_health("", manifest)
             state["phase"] = "current"
         elif not check_only:
             state["phase"] = "qualifying"
@@ -188,17 +246,24 @@ def update(check_only=False):
                     env = {**os.environ, "HEADROOM_OFFLINE": "1", "DO_NOT_TRACK": "1",
                            "HEADROOM_CCR_SQLITE_PATH": str(Path(scratch)/"test.sqlite"),
                            "TIKTOKEN_CACHE_DIR": str(DATA / "headroom/cache/tiktoken"),
-                           "STUDIO_RTK_BINARY": str(candidate / "rtk")}
+                           "STUDIO_RTK_BINARY": str(candidate / "rtk"), "STUDIO_CAVEMAN_ENGINE": str(candidate / "caveman-engine")}
                     subprocess.run([str(candidate/"runtime/bin/python"), str(HERE/"studio_saver_quality.py"), str(candidate)],
                                    check=True, env=env, timeout=1200)
                     if not (candidate / "quality.json").is_file():
                         raise ValueError("Candidate has no quality decision")
                     candidate.rename(dest)
-            next_link = ROOT / "next"
-            next_link.unlink(missing_ok=True)
-            next_link.symlink_to(Path("releases") / bundle_id)
-            next_link.replace(current)
-            state.update(phase="promoted", active=bundle_id, promotedAt=now())
+            if supervised:
+                service_health("bundles/" + bundle_id + "/", manifest)
+            previous = state.get("active")
+            change_current(bundle_id)
+            try:
+                if supervised:
+                    service_health("", manifest)
+            except Exception:
+                if previous:
+                    change_current(previous)
+                raise
+            state.update(phase="promoted", active=bundle_id, previous=previous, promotedAt=now())
         else:
             state["phase"] = "new-release"
         atomic_json(ROOT / "status.json", state)

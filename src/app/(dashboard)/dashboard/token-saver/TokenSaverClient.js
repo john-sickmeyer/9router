@@ -529,7 +529,7 @@ export default function TokenSaverClient() {
               Existing chats keep their initial release and profile.
             </p>
             <p className="text-sm text-text-muted">
-              {Object.entries(releaseStatus.profiles).map(([domain, mode]) => domain + " → " + mode).join(" · ")}
+              {Object.entries(releaseStatus.profiles).map(([domain, mode]) => domain + " → " + mode + (["caveman","ponytail"].includes(mode) ? " " + (releaseStatus.levels?.[domain] || "full") : "")).join(" · ")}
             </p>
             {releaseStatus.update?.error && <p className="text-sm text-warning">{releaseStatus.update.error}</p>}
           </div>

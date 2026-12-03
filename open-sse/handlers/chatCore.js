@@ -163,7 +163,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     // Unqualified or unavailable managed modes pass the original request through.
     rtkEnabled = cavemanEnabled = ponytailEnabled = false;
     if (studioSaverManaged) customPromptEnabled = pxpipeEnabled = false;
-    headroomEnabled = ["headroom", "rtk"].includes(managedSaver?.mode);
+    headroomEnabled = ["headroom", "rtk", "caveman-data"].includes(managedSaver?.mode);
     headroomVerifiedLossless = headroomEnabled || headroomVerifiedLossless;
     if (headroomEnabled) headroomUrl = managedSaver.url;
   }

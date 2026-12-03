@@ -468,7 +468,7 @@ export async function compressWithHeadroom(body, { enabled, url, model, format, 
         setDiagnostic(diagnostics, verified ? "no eligible JSON tool output" : "no eligible plain-text tool output");
         return null;
       }
-      const contract = method === "rtk" ? "verified-rtk-v1" : HEADROOM_VERIFIED_MODE;
+      const contract = ({ rtk: "verified-rtk-v1", "caveman-data": "verified-caveman-v1" })[method] || HEADROOM_VERIFIED_MODE;
       const data = await callCompress(url, toolOutputs.messages, model, timeoutMs, verified ? false : compressUserMessages, diagnostics || {}, verified && contract);
       if (verified && !verifyToolOutputResponse(toolOutputs, data, contract)) {
         setDiagnostic(diagnostics, "proxy response missing or mismatched lossless verification");

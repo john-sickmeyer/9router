@@ -59,6 +59,8 @@ it.each([
       clientRawRequest: { headers, body, endpoint: "/v1/messages" }, connectionId: "fixture",
       customPromptEnabled: true, customPrompt: "Would change the signed system prompt.",
       cavemanEnabled: true, cavemanLevel: "full", rtkEnabled: true,
+      headroomEnabled: true, headroomUrl: "http://127.0.0.1:1", headroomVerifiedLossless: false,
+      ponytailEnabled: true, ponytailLevel: "full", pxpipeEnabled: true, studioSaverManaged: true,
       log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn() },
     });
     expect(result.success).toBe(true);

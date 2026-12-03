@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync, unlinkSync 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { selectStudioSaver, studioSaverStatus } from "../../open-sse/rtk/studioSavers.js";
+import { compressWithHeadroom } from "../../open-sse/rtk/headroom.js";
 import { injectSystemPrompt } from "../../open-sse/rtk/systemInject.js";
 
 let root;
@@ -13,7 +14,7 @@ function release(id, choice = "ponytail") {
   mkdirSync(dest, {recursive:true});
   for (const [file, data] of Object.entries({
     "manifest.json": { versions: { ponytail: "v5.3.3" } },
-    "quality.json": { models: ["gpt-6.2-sol","gpt-6.2-astra"], profiles: { general: "headroom", development: choice, legal: "off" }, allowed: { ponytail: ["full"], headroom: ["full"] }, levels: {development:"full"} },
+    "quality.json": { models: ["gpt-6.2-sol","gpt-6.2-astra"], profiles: { general: "headroom", development: choice, legal: "off" }, allowed: { ponytail: ["full"], headroom: ["full"] }, levels: {development:"full"}, safe: {development:["ponytail:full"],general:["headroom:full"],legal:[]}, transports:{development:{"ponytail:full":{"gpt-6.2-sol":["codex"]}},general:{"headroom:full":{"gpt-6.2-sol":["codex"]}}} },
     "prompts.json": { ponytail: {full: "Official " + id[0] + "\n\nKeep all callers."} },
   })) writeFileSync(path.join(dest, file), JSON.stringify(data));
 }
@@ -41,4 +42,28 @@ it("injects the selected official rules once while preserving tool IDs and schem
   const original=structuredClone(body);
   injectSystemPrompt(body,"openai-responses",rule);injectSystemPrompt(body,"openai-responses",rule);
   expect(body).toEqual({...original,instructions:"Base\n\n"+rule});
+});
+
+it("allows only a release-tested level for the stated workload", () => {
+  expect(select("optIn",{input:"/saver development ponytail full"}).mode).toBe("ponytail");
+  expect(select("blocked",{input:"/saver legal ponytail full"})).toBeNull();
+  expect(select("untested",{input:"/saver development ponytail ultra"})).toBeNull();
+  const disabled=selectStudioSaver({root,body:first,headers:{session_id:"unsupported"},model:"other-model",provider:"codex",settings:{managed:true}});
+  expect(disabled).toBeNull();
+  expect(selectStudioSaver({root,body:first,headers:{session_id:"platform"},model:"gpt-6.2-sol",provider:"openai",settings:{managed:true}})).toBeNull();
+});
+
+it.runIf(process.env.HEADROOM_TEST_URL)("verifies new native workers through Responses while preserving raw user data", async () => {
+  const longPath="src/quarterly/warehouse/keep-every-single-path-and-every-search-result/inventory/data.js";
+  const search=Array.from({length:8},(_,i)=>longPath+":"+(i+1)+":exact line "+i).join("\n")+"\n";
+  const records=JSON.stringify(Array.from({length:100},(_,i)=>({invoice:"INV-"+i,quantity:100,status:"posted"})),null,2);
+  for (const [mode, input] of [["rtk",search],["caveman-data",records]]) {
+    const body={instructions:input,tools:[{name:"ledger"}],input:[{role:"user",content:input},
+      {type:"function_call_output", call_id:"audit",output:input}]};
+    const stats=await compressWithHeadroom(body,{ enabled:true,verified:true,method:mode,format:"openai-responses",
+      url:process.env.HEADROOM_TEST_URL+"/"+mode });
+    expect(stats?.tokens_saved).toBeGreaterThan(0);
+    expect(body.instructions).toBe(input);expect(body.input[0].content).toBe(input);
+    expect(body.input[1].call_id).toBe("audit");expect(body.input[1].output).not.toBe(input);
+  }
 });

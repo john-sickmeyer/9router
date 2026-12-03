@@ -12,9 +12,9 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-ROOT = Path(os.environ.get("STUDIO_SAVER_ROOT", Path.home() / ".9router/token-savers"))
+ROOT = Path(os.environ.get("STUDIO_SAVER_ROOT", Path.home() / ".9router/token-savers")).resolve()
 LIMIT = 16 * 1024 * 1024
-ROUTES = re.compile(r"^/(?:bundles/([0-9a-f]{64})/)?(health|(?:rtk/)?v1/compress)$")
+ROUTES = re.compile(r"^/(?:bundles/([0-9a-f]{64})/)?(health|(?:(?:rtk|caveman-data)/)?v1/compress)$")
 workers = {}
 guard = threading.Lock()
 
@@ -43,7 +43,8 @@ def worker(revision):
             child, port, _ = workers[directory.name]
         else:
             quality = json.loads((directory / "quality.json").read_text())
-            env = {**os.environ, "STUDIO_RTK_BINARY": str(directory / "rtk"), "STUDIO_SAVER_CODEC": quality["headroomCodec"]}
+            env = {**os.environ, "STUDIO_RTK_BINARY": str(directory / "rtk"), "STUDIO_SAVER_CODEC": quality["headroomCodec"],
+                   "STUDIO_CAVEMAN_ENGINE": str(directory / "caveman-engine")}
             child = subprocess.Popen([str(directory / "runtime/bin/python"), "-u", str(directory / "worker.py"), "--port", "0"],
                                      stdout=subprocess.PIPE, env=env)
             try:
@@ -79,6 +80,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Oversized response")
             self.send_response(response.status)
             self.send_header("Content-Type", "application/json")
+            self.send_header("X-9Router-Saver-Service", "managed")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
