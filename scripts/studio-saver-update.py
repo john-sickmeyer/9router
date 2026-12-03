@@ -52,6 +52,15 @@ def fetch(url, limit=48 * 1024 * 1024):
 def release(tool):
     api = "https://api.github.com/repos/" + REPOS[tool]
     rel = json.loads(fetch(api + "/releases/latest"))
+    # Projects can publish a companion executable or skill pack as a separate release.
+    if not SEMVER.fullmatch(rel["tag_name"]) or rel.get("prerelease") or rel.get("draft"):
+        for page in range(1,11):
+            published=json.loads(fetch(api + "/releases?per_page=100&page=" + str(page)))
+            stable=[r for r in published if not r["draft"] and not r["prerelease"] and SEMVER.fullmatch(r["tag_name"])]
+            if stable:
+                rel=max(stable,key=lambda r:tuple(map(int,SEMVER.fullmatch(r["tag_name"]).groups())))
+                break
+            if len(published)<100:break
     tag = rel["tag_name"]
     if rel.get("draft") or rel.get("prerelease") or not SEMVER.fullmatch(tag):
         raise ValueError("Invalid stable release for " + tool)
@@ -179,7 +188,7 @@ def install_files(candidate, releases):
 
 def fingerprint(releases):
     paths = ["scripts/studio-headroom.py", "scripts/studio-saver-update.py", "scripts/studio_saver_quality.py",
-             "scripts/studio_saver_service.py", "open-sse/rtk/headroom.js", "open-sse/rtk/systemInject.js",
+             "scripts/studio_saver_service.py", "scripts/studio_saver_cases.py", "open-sse/rtk/headroom.js", "open-sse/rtk/systemInject.js",
              "open-sse/rtk/studioSavers.js", "open-sse/handlers/chatCore.js", "tests/python/test_headroom_lossless.py",
              "tests/unit/studio-saver-policy.test.js", "tests/unit/studio-headroom-lossless.test.js",
              "tests/python/test_studio_saver_quality.py", "tests/python/test_studio_saver_update.py", "tests/unit/studio-fable-replay.test.js"]

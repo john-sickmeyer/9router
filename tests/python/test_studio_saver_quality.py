@@ -1,8 +1,10 @@
 import importlib.util
 import pathlib
+import sys
 import unittest
 
 source = pathlib.Path(__file__).resolve().parents[2] / "scripts/studio_saver_quality.py"
+sys.path.insert(0,str(source.parent))
 spec = importlib.util.spec_from_file_location("saver_quality", source)
 q = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(q)
@@ -19,6 +21,7 @@ class QualityOracles(unittest.TestCase):
         answer={"predicate":"status in (429,503) and 0 <= attempts < 3 and not locked",
                 "tests":[[503,1,False,True],[429,1,True,False],[503,-1,False,False],[429,3,False,False]]}
         self.assertTrue(q.check_code(answer,503))
+        self.assertTrue(q.check_code({**answer,"verification":"Examples were not executed."},503))
         self.assertFalse(q.check_code({**answer,"predicate":"status in (429,503) and attempts < 3 and not locked"},503))
         self.assertFalse(q.check_code({**answer,"tests":answer["tests"][:1]},503))
         self.assertFalse(q.check_code({**answer,"predicate":"arbitrary_call()"},503))
@@ -29,3 +32,10 @@ class QualityOracles(unittest.TestCase):
         quotes=cases["pricing"][2]
         self.assertEqual([(r["qty"],r["unit"],r["total"]) for r in quotes],
                          [(9,"12.50","115.31"),(10,"10.25","105.06"),(49,"10.25","514.81"),(50,"8.75","448.44")])
+
+    def test_billing_repair_keeps_integer_callers_and_catches_mutations(self):
+        answer={"predicate":"0 if exempt or subtotal_cents < 100 else (subtotal_cents*35+500)//1000",
+                "tests":[[99,False,0],[100,False,4],[100,True,0]]}
+        self.assertTrue(q.check_code(answer,"billing-fee"))
+        self.assertFalse(q.check_code({**answer,"predicate":answer["predicate"].replace("+500","+0")},"billing-fee"))
+        self.assertFalse(q.check_code({**answer,"tests":answer["tests"][1:]},"billing-fee"))

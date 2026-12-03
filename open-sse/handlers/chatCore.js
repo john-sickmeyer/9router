@@ -153,7 +153,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const protectedClaude = (provider === "claude" || provider === "anthropic") && (preserveFableHistory
     || body.thinking?.type === "adaptive" || body.thinking?.type === "enabled"
     || body.messages?.some?.((m) => Array.isArray(m?.content) && m.content.some((c) => c?.signature || c?.type === "redacted_thinking")));
-  const managedSaver = managedStudio && !protectedClaude ? selectStudioSaver({
+  const compatibleTransforms = !(studioSaverManaged && (customPromptEnabled || pxpipeEnabled));
+  const managedSaver = managedStudio && !protectedClaude && compatibleTransforms ? selectStudioSaver({
     body, headers: clientRawRequest?.headers, apiKey, model: upstreamModel, provider,
     settings: { managed: studioSaverManaged, verified: headroomVerifiedLossless, headroom: headroomEnabled,
       rtk: rtkEnabled, caveman: cavemanEnabled, cavemanLevel, ponytail: ponytailEnabled, ponytailLevel },
@@ -162,7 +163,6 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     // The Studio bundle supplies released prompts and a verified native RTK worker.
     // Unqualified or unavailable managed modes pass the original request through.
     rtkEnabled = cavemanEnabled = ponytailEnabled = false;
-    if (studioSaverManaged) customPromptEnabled = pxpipeEnabled = false;
     headroomEnabled = ["headroom", "rtk", "caveman-data"].includes(managedSaver?.mode);
     headroomVerifiedLossless = headroomEnabled || headroomVerifiedLossless;
     if (headroomEnabled) headroomUrl = managedSaver.url;

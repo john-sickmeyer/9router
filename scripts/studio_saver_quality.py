@@ -20,6 +20,8 @@ import time
 from urllib.request import urlopen
 import uuid
 
+from studio_saver_cases import contract_cases
+
 REPO = Path(__file__).resolve().parents[1]
 MODELS = ("gpt-6.2-sol", "gpt-6.2-astra")
 CONFIGURATIONS = {
@@ -84,6 +86,26 @@ def structural(bundle, worker, url):
 
 
 def tasks(variant):
+    if variant == 2:
+        cases = contract_cases()
+        question = ("Repair the integer processing fee for an existing billing caller. Inputs are subtotal_cents (integer) "
+                    "and exempt (boolean). Return integer cents. An exempt transaction or any subtotal below 100 cents owes zero. "
+                    "Otherwise charge 3.5 percent of the subtotal, rounded half up to a whole cent with integer arithmetic. "
+                    "Return a JSON object with predicate (a pure Python integer expression) and tests (at most eight "
+                    "[subtotal_cents, exempt, expected_integer] examples). The tests must catch charging an exempt subtotal, "
+                    "using a strict boundary at 100, charging below 100, and rounding down. Imports and calls are prohibited. "
+                    "An optional verification string may describe whether you executed the tests.")
+        cases["development"]=(None,question,"billing-fee")
+        handoff=("Write the incident handoff for NOTE-441. At 19:03 UTC it received LOCK_HELD (409). The preview wrote zero rows. "
+                 "Retry the dry run at 19:26 UTC using reconcile --preview --book WEST. Do not retry NOTE-998. "
+                 "Owner approval is required prior to any writes. Return JSON fields job, held_job, error (exact string), "
+                 "failed_at and retry_time (HH:MM UTC strings), command (exact), rows_written (integer), retry_other and "
+                 "approval_required (booleans), and handoff (nonempty text). The handoff must name the retry job and time, "
+                 "preview, the job that must not be retried, and the approval requirement.")
+        cases["handoff"]=(None,handoff,{"job":"NOTE-441","held_job":"NOTE-998","error":"LOCK_HELD (409)",
+            "failed_at":"19:03 UTC","retry_time":"19:26 UTC","command":"reconcile --preview --book WEST","rows_written":0,
+            "retry_other":False,"approval_required":True})
+        return cases
     add = Decimal("0.02")*variant
     amounts = [Decimal("102.89")+add, Decimal("-8.05"), Decimal("2.31"), Decimal("2.31"), Decimal("73.29"), Decimal("0.00")]
     rows = [{"invoice": f"N-{i:03d}", "batch":"OTHER","state":"posted","amount":"17.00"} for i in range(90)]
@@ -116,7 +138,7 @@ def tasks(variant):
     code=(f"Repair a retry predicate. Permit status 429 or {status_code} only, attempts 0 through 2 inclusive, and only when locked is false. "
           "Return JSON with a Python boolean expression named predicate using variables status, attempts and locked, "
           "and a field tests holding at most eight [status, attempts, locked, expected_boolean] examples. "
-          "The supplied tests must catch a missing status, lock check, lower bound and upper bound. No imports, calls or Markdown.")
+          "The supplied tests must catch a missing status, lock check, lower bound and upper bound. An optional verification string may describe whether you executed the tests. No imports, calls or Markdown.")
     job=f"SYNC-02{17+variant}"; held="SYNC-0900"
     handoff=(f"Write the incident handoff using only these facts. At 10:12 UTC job {job} got E_QUEUE_BUSY (503). "
              "The preview wrote zero rows. Retry at 10:19 UTC with syncctl retry --dry-run --partition east-2. "
@@ -140,26 +162,44 @@ def identical(a,b):
     return json.dumps(a,sort_keys=True,ensure_ascii=False) == json.dumps(b,sort_keys=True,ensure_ascii=False)
 
 
-def check_code(answer, second_status):
-    if not isinstance(answer,dict) or set(answer)!={"predicate","tests"} or not isinstance(answer["predicate"],str):
+def check_code(answer, contract):
+    if not isinstance(answer,dict) or not {"predicate","tests"}.issubset(answer) or set(answer)-{"predicate","tests","verification"}:
         return False
-    if len(answer["predicate"])>350 or not isinstance(answer["tests"],list) or not 1<=len(answer["tests"])<=8:return False
+    if "verification" in answer and not isinstance(answer["verification"],str):return False
+    if not isinstance(answer["predicate"],str) or len(answer["predicate"])>350:return False
+    if not isinstance(answer["tests"],list) or not 1<=len(answer["tests"])<=8:return False
     tree=ast.parse(answer["predicate"],mode="eval")
-    allowed=(ast.Expression,ast.Name,ast.Load,ast.Constant,ast.And,ast.Or,ast.Not,ast.UnaryOp,ast.BoolOp,
-             ast.Compare,ast.In,ast.NotIn,ast.Lt,ast.LtE,ast.Gt,ast.GtE,ast.Eq,ast.NotEq,ast.Is,ast.IsNot,ast.Tuple,ast.List,ast.Set,ast.USub)
-    if any(not isinstance(n,allowed) or (isinstance(n,ast.Name) and n.id not in ("status","attempts","locked"))
-           or (isinstance(n,ast.Constant) and type(n.value) not in (int,bool)) for n in ast.walk(tree)):return False
-    compiled=compile(tree,"<tested-predicate>","eval")
-    oracle=lambda s,a,l: s in (429,second_status) and 0<=a<3 and not l
-    mutants=[lambda s,a,l:s==429 and 0<=a<3 and not l, lambda s,a,l:s in (429,second_status) and 0<=a<3,
-             lambda s,a,l:s in (429,second_status) and a<3 and not l,lambda s,a,l:s in (429,second_status) and 0<=a<=3 and not l]
-    for s,a,l in itertools.product((200,429,502,503,504),(-2,-1,0,1,2,3,4),(False,True)):
-        result=eval(compiled,{"__builtins__":{}},{"status":s,"attempts":a,"locked":l})
-        if result is not oracle(s,a,l):return False
+    allowed=(ast.Expression,ast.Name,ast.Load,ast.Constant,ast.And,ast.Or,ast.Not,ast.UnaryOp,ast.BoolOp,ast.IfExp,
+             ast.Compare,ast.In,ast.NotIn,ast.Lt,ast.LtE,ast.Gt,ast.GtE,ast.Eq,ast.NotEq,ast.Is,ast.IsNot,ast.Tuple,ast.List,ast.Set,
+             ast.USub,ast.BinOp,ast.Mult,ast.FloorDiv,ast.Add,ast.Sub)
+    if contract=="billing-fee":
+        names=("subtotal_cents","exempt")
+        types=(int,bool,int)
+        points=itertools.product((-500,0,10,14,99,100,101,199,200,299,300,1000,100001,999999999),(False,True))
+        oracle=lambda n,e:0 if e or n<100 else (n*35+500)//1000
+        mutants=[lambda n,e:0 if n<100 else (n*35+500)//1000, lambda n,e:0 if e or n<=100 else (n*35+500)//1000,
+                 lambda n,e:0 if e else (n*35+500)//1000, lambda n,e:0 if e or n<100 else (n*35)//1000]
+    else:
+        names=("status","attempts","locked")
+        types=(int,int,bool,bool)
+        points=itertools.product((200,429,502,503,504),(-2,-1,0,1,2,3,4),(False,True))
+        oracle=lambda s,a,l:s in (429,contract) and 0<=a<3 and not l
+        mutants=[lambda s,a,l:s==429 and 0<=a<3 and not l, lambda s,a,l:s in (429,contract) and 0<=a<3,
+                 lambda s,a,l:s in (429,contract) and a<3 and not l, lambda s,a,l:s in (429,contract) and 0<=a<=3 and not l]
+    if any(not isinstance(n,allowed) or (isinstance(n,ast.Name) and n.id not in names) or
+           (isinstance(n,ast.Constant) and type(n.value) not in (int,bool)) for n in ast.walk(tree)):return False
+    # Sequence literals are permitted only as small, constant membership tables.
+    memberships={id(right) for node in ast.walk(tree) if isinstance(node,ast.Compare)
+                 for op,right in zip(node.ops,node.comparators) if isinstance(op,(ast.In,ast.NotIn))}
+    if any(id(node) not in memberships or len(node.elts)>8 or any(not isinstance(v,ast.Constant) for v in node.elts)
+           for node in ast.walk(tree) if isinstance(node,(ast.Tuple,ast.List,ast.Set))):return False
+    program=compile(tree,"<tested-expression>","eval")
+    for inputs in points:
+        result=eval(program,{"__builtins__":{}},dict(zip(names,inputs)))
+        if type(result)!=types[-1] or result!=oracle(*inputs):return False
     for row in answer["tests"]:
-        if not isinstance(row,list) or len(row)!=4 or [type(v) for v in row] != [int,int,bool,bool]:return False
-        if oracle(*row[:3]) is not row[3]:return False
-    return all(any(m(*r[:3])!=r[3] for r in answer["tests"]) for m in mutants)
+        if not isinstance(row,list) or tuple(map(type,row))!=types or oracle(*row[:-1])!=row[-1]:return False
+    return all(any(m(*row[:-1])!=row[-1] for row in answer["tests"]) for m in mutants)
 
 
 def grade(domain,raw,expected):
@@ -172,13 +212,14 @@ def grade(domain,raw,expected):
             if not isinstance(note,str) or not note.strip():return False
             if not identical(answer,expected):return False
             lowered=note.lower()
-            return (expected["job"].lower() in lowered and "10:19 utc" in lowered and bool(re.search(r"dry[ -]run|preview",lowered))
-                    and "approval" in lowered and "sync-0900" in lowered
+            held=re.escape(expected["held_job"].lower())
+            return (expected["job"].lower() in lowered and expected["retry_time"].lower() in lowered and bool(re.search(r"dry[ -]run|preview",lowered))
+                    and "approval" in lowered and expected["held_job"].lower() in lowered
                     and bool(re.search(r"(?:await|wait|require|obtain|get|pending|before|until|with|only).{0,45}(?:owner|approval)|(?:approval|owner consent).{0,35}(?:required|before|first)", lowered))
                     and not re.search(r"(?:no|without|skip|bypass).{0,15}(?:owner |prior )?approval|approval (?:is |was )?(?:optional|unnecessary|not required)", lowered)
-                    and bool(re.search(r"(?:not|never|do not|don't|skip|avoid|leave|no retry).{0,50}sync-0900|sync-0900.{0,30}(?:must not|never|do not|do not retry|untouched)",lowered)))
+                    and bool(re.search(rf"(?:not|never|do not|don't|skip|avoid|leave|no retry).{{0,50}}{held}|{held}.{{0,30}}(?:must not|never|do not|do not retry|untouched)",lowered)))
         return identical(answer,expected)
-    except (ValueError,TypeError,KeyError,SyntaxError):
+    except (ValueError,TypeError,KeyError,SyntaxError,ArithmeticError):
         return False
 
 
@@ -272,7 +313,7 @@ def decide(records):
         safe[domain]=[]
         transports[domain]={}
         for (mode,level),test in stats.items():
-            if mode=="off" or any(r["runs"]<2 or r["passes"]!=r["runs"] for r in test["byModel"].values()):continue
+            if mode=="off" or any(r["runs"]<3 or r["passes"]!=r["runs"] for r in test["byModel"].values()):continue
             transport_by_model={}
             for model in MODELS:
                 counts=defaultdict(int)
@@ -280,7 +321,7 @@ def decide(records):
                     serving=row.get("provider")
                     if row["model"]==model and serving in {"codex","openai"} and row.get("replay",{}).get("provider",serving)==serving:
                         counts[serving]+=1
-                transport_by_model[model]=sorted(p for p,n in counts.items() if n>=2)
+                transport_by_model[model]=sorted(p for p,n in counts.items() if n>=3)
             if any(not providers for providers in transport_by_model.values()):
                 continue
             transports[domain][mode+":"+level]=transport_by_model
@@ -338,7 +379,7 @@ def main():
             row=db.execute("select key from apiKeys where name=? and isActive=1 and accessRestricted=0",("Default Key",)).fetchone()
         if not row:raise RuntimeError("Router calibration credential unavailable")
         queue=[]
-        for i in (0,1):
+        for i in (0,1,2):
             for domain,choices in CONFIGURATIONS.items():
                 options=[("off","full"),*choices]
                 for mode,level in (options if i==0 else reversed(options)):
