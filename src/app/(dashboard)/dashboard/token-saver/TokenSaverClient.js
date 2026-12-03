@@ -540,6 +540,23 @@ export default function TokenSaverClient() {
                 <dd>Coding instructions {releaseStatus.fixedSettings.tools.ponytail.coding}</dd>
               </dl>
             ) : <p className="text-sm text-warning">Awaiting a qualified fixed configuration.</p>}
+            {releaseStatus.fixedSettings?.routes && (
+              <details className="text-sm text-text-muted">
+                <summary className="cursor-pointer">Tested model routes</summary>
+                <ul className="mt-2 space-y-1">
+                  {Object.entries(releaseStatus.fixedSettings.routes).map(([model, routes]) => (
+                    <li key={model}>
+                      <span className="font-medium">{model}</span>
+                      {" · " + routes.map((route) => {
+                        const [provider, speed, effort] = route.split("/");
+                        return [provider === "codex" ? "Codex OAuth" : provider === "openai" ? "OpenAI Platform" : provider,
+                          speed, effort].join(" ");
+                      }).join(", ")}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
             {releaseStatus.update?.error && <p className="text-sm text-warning">{releaseStatus.update.error}</p>}
           </div>
         )}
