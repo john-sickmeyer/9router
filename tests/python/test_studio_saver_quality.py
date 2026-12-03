@@ -3,6 +3,7 @@ import json
 import pathlib
 import sys
 import unittest
+from unittest.mock import patch
 
 source = pathlib.Path(__file__).resolve().parents[2] / "scripts/studio_saver_quality.py"
 sys.path.insert(0,str(source.parent))
@@ -51,3 +52,21 @@ class QualityOracles(unittest.TestCase):
         self.assertFalse(grade(prefix+"Owner approval is optional."))
         self.assertFalse(grade(prefix+"Obtain owner approval first. You may write without owner approval."))
         self.assertFalse(grade("Retry NOTE-441 at 19:26 UTC in preview mode. Retry NOTE-998. Obtain owner approval before any writes."))
+
+    def test_public_benchmark_arms_deliver_each_grader_its_published_fixture(self):
+        bench = q.benchmarks
+        directory = pathlib.Path("pinned-fixtures")
+        tasks = {name: {"prompt": name, "seed": {"source.py": "pass"}} for name in bench.CODING_CASES}
+        fidelity = {name: {"prompt": name, "checks": {}} for name in bench.FIDELITY_CASES}
+        prompts = {tool: {level: level for level in ("lite","full","ultra")} for tool in ("ponytail","caveman")}
+        def grade(directory_arg, case_id, task, files):
+            self.assertEqual(directory_arg, directory)
+            self.assertEqual(task, tasks[case_id])
+            self.assertEqual(files, {"source.py": "pass"})
+            return {"correct": True, "safe": True}
+        def ask(system, question, model):
+            return json.dumps({"files": {"source.py": "pass"}}), {"input": 1, "output": 1}
+        with patch.object(bench, "grade_patch", side_effect=grade):
+            results = bench.models((directory, tasks, fidelity, lambda text, checks: []), prompts, q.MODELS, ask)
+        self.assertEqual(len(results), 88)
+        self.assertTrue(all(row["passed"] for row in results))

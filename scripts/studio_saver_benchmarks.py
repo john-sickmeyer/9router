@@ -210,11 +210,11 @@ def preflight(directory):
             for example in case["examples"][outcome]:
                 if bool(score(example,case["checks"])) != (outcome=="fail"):
                     raise ValueError("Caveman public scoring examples disagree for "+case_id)
-    return tasks, fidelity, score
+    return directory, tasks, fidelity, score
 
 
 def models(prepared, prompts, model_names, ask):
-    tasks, fidelity, score=prepared
+    directory, tasks, fidelity, score=prepared
     queue=[]
     # Interleave the baseline and levels rather than running one level in a single time window.
     for repeat in range(2):
