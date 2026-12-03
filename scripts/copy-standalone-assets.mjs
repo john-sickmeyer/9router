@@ -30,6 +30,12 @@ export function copyStandaloneAssets({ projectRoot = process.cwd(), distDir = pr
     console.log(`[standalone-assets] Copied public assets to ${publicDestination}`);
   }
 
+  const saverService = resolve(projectRoot, "scripts/studio_saver_service.py");
+  if (existsSync(saverService)) {
+    mkdirSync(resolve(standaloneDir, "scripts"), { recursive: true });
+    cpSync(saverService, resolve(standaloneDir, "scripts/studio_saver_service.py"));
+  }
+
   const kimiAdapter = resolve(projectRoot, "scripts/studio-kimi-acp.mjs");
   if (existsSync(kimiAdapter)) {
     mkdirSync(resolve(standaloneDir, "scripts"), { recursive: true });

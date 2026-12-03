@@ -54,6 +54,7 @@ const DEFAULT_SETTINGS = {
   headroomUrl: DEFAULT_HEADROOM_URL,
   headroomCompressUserMessages: false,
   headroomVerifiedLossless: false,
+  studioSaverManaged: false,
   headroomTimeoutMs: 3000,
   cavemanEnabled: false,
   cavemanLevel: "full",

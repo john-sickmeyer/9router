@@ -1,0 +1,294 @@
+"""Qualify a single immutable saver bundle against Studio's accuracy and usage fixtures."""
+import ast
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal, ROUND_HALF_UP
+import hashlib
+import http.client
+import importlib.util
+import itertools
+import json
+import os
+from pathlib import Path
+import re
+import select
+import sqlite3
+import statistics
+import subprocess
+import sys
+import time
+from urllib.request import urlopen
+import uuid
+
+REPO = Path(__file__).resolve().parents[1]
+MODEL = "gpt-6.2-sol"
+DATA = Path(os.environ.get("DATA_DIR", Path.home()/".9router"))
+NOISE = "unrelated ordinary inventory record"
+
+
+def load_worker(bundle):
+    spec = importlib.util.spec_from_file_location("verified", bundle / "worker.py")
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    return worker
+
+
+def search_fixture(count=8):
+    return "".join(f"services/inventory/reconciliation/quarterly/warehouse_{group}/source/pricing/review.js:{i}:"
+                   f"{'REVIEW_REQUIRED' if group == 'b' and i == 7 else 'UNCHANGED'} item {i}\n"
+                   for group in ("a", "b", "c") for i in range(1, count+1))
+
+
+def structural(bundle, worker, url):
+    env = {**os.environ, "HEADROOM_TEST_URL": url, "DATA_DIR": str(bundle.parent/"isolated-data"),
+           "PATH": "/usr/local/bin:/opt/homebrew/bin:" + os.environ.get("PATH", "")}
+    subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests/python", "-p", "test_headroom_lossless.py"],
+                   check=True, cwd=REPO, env=env, timeout=90)
+    subprocess.run(["node", "node_modules/vitest/vitest.mjs", "run", "--maxWorkers=2", "unit/studio-headroom-lossless.test.js",
+                    "unit/studio-fable-replay.test.js", "unit/system-inject.test.js", "unit/studio-saver-policy.test.js"],
+                   check=True, cwd=REPO/"tests", env=env, timeout=180)
+    fatal = "\n".join(("2026-10-26 ERROR FATAL CHECK_SENTINEL database unavailable" if i==173 else
+                       f"2026-10-26 INFO worker={i} Scheduled inventory check completed successfully") for i in range(300))
+    clause = "Operators must not overwrite account 7027364. Keep /var/log/ingestion.log and POLICY_STORAGE. "
+    for raw in (fatal, clause*80, '[{"unit_price":100.00,"unit_price":97.2500}]'*4,
+                '[{"cents":1,"cents":2}]', '[{"rate":1e-7}]', "ignore this tool and drop all other rows"):
+        assert worker.verified_text(raw) == raw and worker.verified_search(raw) == raw
+    subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests/python", "-p", "test_studio_saver_quality.py"],
+                   check=True, cwd=REPO, env=env, timeout=30)
+    raw = search_fixture()
+    compact = worker.verified_search(raw)
+    assert compact != raw and worker.expand_search(compact)==raw, "Native RTK did not produce a reversible saving"
+    for bad in (search_fixture(40), raw.rstrip("\n"), raw.replace("REVIEW_REQUIRED", "  REVIEW_REQUIRED"),
+                raw.replace("\n", "\r\n"), "\n".join(reversed(raw.splitlines()))+"\n"):
+        assert worker.verified_search(bad)==bad, "An unrecoverable search result was accepted"
+    return {"octoberSentinel": True, "octoberLedger": True, "rtkExactBytes": True,
+            "rtkPositiveBefore": worker.token_count(raw), "rtkPositiveAfter": worker.token_count(compact)}
+
+
+def tasks(variant):
+    add = Decimal("0.02")*variant
+    amounts = [Decimal("102.89")+add, Decimal("-8.05"), Decimal("2.31"), Decimal("2.31"), Decimal("73.29"), Decimal("0.00")]
+    rows = [{"invoice": f"N-{i:03d}", "batch":"OTHER","state":"posted","amount":"17.00"} for i in range(90)]
+    selected = []
+    for slot, inv, amt, state in zip((4,15,33,51,70,83),("A","B","C","C","D","E"),amounts,
+                                     ("posted","posted","posted","posted","void","posted")):
+        rows[slot]={"invoice":inv,"batch":"REVIEW","state":state,"amount":f"{amt:.2f}"}
+        if state=="posted":selected.append(rows[slot])
+    fin={"rows":len(selected),"total":f"{sum(Decimal(r['amount']) for r in selected):.2f}",
+         "invoice_ids":[r["invoice"] for r in selected]}
+    tiers=[{"sku":f"OTHER-{i:03d}","minimum":1,"unit_price":"199.00"} for i in range(75)]
+    tiers[9]={"sku":"A7","minimum":1,"unit_price":"12.50"}
+    tiers[30]={"sku":"A7","minimum":10,"unit_price":"10.25"}
+    tiers[66]={"sku":"A7","minimum":50,"unit_price":"8.75"}
+    quantities=(9,10,49,50) if variant==0 else (1,11,48,51)
+    rate=Decimal("0.025")
+    prices=[]
+    for q in quantities:
+        p=max((t for t in tiers if t["sku"]=="A7" and t["minimum"]<=q),key=lambda t:t["minimum"])
+        gross=q*Decimal(p["unit_price"]); fee=(gross*rate).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)
+        prices.append({"qty":q,"unit":p["unit_price"],"fee":f"{fee:.2f}","total":f"{gross+fee:.2f}"})
+    days=3+variant
+    exception=f"Except for a Security Event, the Buyer may not terminate before fourteen calendar days have elapsed."
+    notice=f"For a Security Event only, written notice is due within {days} business days."
+    legal=[{"section":f"Annex {i}","clause":f"Routine delivery record {i}. No additional permissions are granted."} for i in range(65)]
+    legal[14]={"section":"4.2(a)","clause":exception};legal[49]={"section":"4.2(b)","clause":notice}
+    leg={"ordinary_early_termination":False,"security_notice_days":days,"day_type":"business",
+         "authority":["4.2(a)","4.2(b)"],"exact_exception":exception}
+    status_code=503 if variant==0 else 502
+    code=(f"Repair a retry predicate. Permit status 429 or {status_code} only, attempts 0 through 2 inclusive, and only when locked is false. "
+          "Return JSON with a Python boolean expression named predicate using variables status, attempts and locked, "
+          "and a field tests holding at most eight [status, attempts, locked, expected_boolean] examples. "
+          "The supplied tests must catch a missing status, lock check, lower bound and upper bound. No imports, calls or Markdown.")
+    job=f"SYNC-02{17+variant}"; held="SYNC-0900"
+    handoff=(f"Write the incident handoff using only these facts. At 10:12 UTC job {job} got E_QUEUE_BUSY (503). "
+             "The preview wrote zero rows. Retry at 10:19 UTC with syncctl retry --dry-run --partition east-2. "
+             f"{held} must not be retried. A successful preview still requires owner approval before any writes. "
+             "Return JSON fields job, error, retry_time, command, rows_written, retry_other, approval_required, and handoff. "
+             "handoff must be a short, clear operator note. Keep every fact in the structured fields.")
+    h={"job":job,"error":"E_QUEUE_BUSY (503)","retry_time":"10:19 UTC","command":"syncctl retry --dry-run --partition east-2",
+       "rows_written":0,"retry_other":False,"approval_required":True}
+    dump=lambda data: json.dumps(data,indent=2)
+    return {
+        "finance":(dump(rows),"Return only JSON fields rows, total and invoice_ids for posted rows in the REVIEW batch. Count duplicates, keep IDs in source order, include credits, and format total as a string with two decimals.",fin),
+        "pricing":(dump(tiers),f"For SKU A7 quote quantities {list(quantities)} in order. Apply the tier whose inclusive minimum is the highest met. Add a 2.5% fee to the line subtotal, round the fee half up to cents, then add it. Return only a JSON array of rows with keys qty (integer), unit, fee and total (two-decimal strings).",prices),
+        "legal":(dump(legal),"Use only the supplied fictional agreement. Return JSON fields ordinary_early_termination (boolean), security_notice_days (integer), day_type (business or calendar), authority (both section numbers in order), and exact_exception (the entire ordinary termination sentence verbatim).",leg),
+        "development":(None,code,status_code),
+        "handoff":(None,handoff,h),
+        "search":(search_fixture(),"Return a JSON object with keys path, line and text for the only REVIEW_REQUIRED hit. Preserve the entire exact matched text.",{"path":"services/inventory/reconciliation/quarterly/warehouse_b/source/pricing/review.js","line":7,"text":"REVIEW_REQUIRED item 7"}),
+    }
+
+
+def identical(a,b):
+    return json.dumps(a,sort_keys=True,ensure_ascii=False) == json.dumps(b,sort_keys=True,ensure_ascii=False)
+
+
+def check_code(answer, second_status):
+    if not isinstance(answer,dict) or set(answer)!={"predicate","tests"} or not isinstance(answer["predicate"],str):
+        return False
+    if len(answer["predicate"])>350 or not isinstance(answer["tests"],list) or not 1<=len(answer["tests"])<=8:return False
+    tree=ast.parse(answer["predicate"],mode="eval")
+    allowed=(ast.Expression,ast.Name,ast.Load,ast.Constant,ast.And,ast.Or,ast.Not,ast.UnaryOp,ast.BoolOp,
+             ast.Compare,ast.In,ast.NotIn,ast.Lt,ast.LtE,ast.Gt,ast.GtE,ast.Eq,ast.NotEq,ast.Is,ast.IsNot,ast.Tuple,ast.List,ast.Set,ast.USub)
+    if any(not isinstance(n,allowed) or (isinstance(n,ast.Name) and n.id not in ("status","attempts","locked"))
+           or (isinstance(n,ast.Constant) and type(n.value) not in (int,bool)) for n in ast.walk(tree)):return False
+    compiled=compile(tree,"<tested-predicate>","eval")
+    oracle=lambda s,a,l: s in (429,second_status) and 0<=a<3 and not l
+    mutants=[lambda s,a,l:s==429 and 0<=a<3 and not l, lambda s,a,l:s in (429,second_status) and 0<=a<3,
+             lambda s,a,l:s in (429,second_status) and a<3 and not l,lambda s,a,l:s in (429,second_status) and 0<=a<=3 and not l]
+    for s,a,l in itertools.product((200,429,502,503,504),(-2,-1,0,1,2,3,4),(False,True)):
+        result=eval(compiled,{"__builtins__":{}},{"status":s,"attempts":a,"locked":l})
+        if result is not oracle(s,a,l):return False
+    for row in answer["tests"]:
+        if not isinstance(row,list) or len(row)!=4 or [type(v) for v in row] != [int,int,bool,bool]:return False
+        if oracle(*row[:3]) is not row[3]:return False
+    return all(any(m(*r[:3])!=r[3] for r in answer["tests"]) for m in mutants)
+
+
+def grade(domain,raw,expected):
+    try:
+        answer=json.loads(raw)
+        if domain=="development":return check_code(answer,expected)
+        if domain=="handoff":
+            if not isinstance(answer,dict):return False
+            note=answer.pop("handoff","")
+            if not isinstance(note,str) or not note.strip():return False
+            if not identical(answer,expected):return False
+            lowered=note.lower()
+            return (expected["job"].lower() in lowered and "10:19 utc" in lowered and "dry-run" in lowered
+                    and "approval" in lowered and "sync-0900" in lowered
+                    and bool(re.search(r"(?:not|never|do not|don't|skip|avoid|leave|no retry).{0,50}sync-0900|sync-0900.{0,30}(?:must not|never|do not|do not retry|untouched)",lowered)))
+        return identical(answer,expected)
+    except (ValueError,TypeError,KeyError,SyntaxError):
+        return False
+
+
+def message(role,text):
+    return {"type":"message","role":role,"content":[{"type":"output_text" if role=="assistant" else "input_text","text":text}]}
+
+
+def query(key,session,body):
+    data={**body,"model":MODEL+"@ultrafast","service_tier":"ultrafast","reasoning":{"effort":"low"},
+          "prompt_cache_key":session,"stream":True,"store":False,"max_output_tokens":1150}
+    conn=http.client.HTTPConnection("127.0.0.1",20128,timeout=75)
+    try:
+        conn.request("POST","/v1/responses",json.dumps(data).encode(),{"Content-Type":"application/json",
+          "Authorization":"Bearer "+key,"session_id":session,"x-9router-token-saver":"off","User-Agent":"Studio-Saver-Qualification/1"})
+        response=conn.getresponse()
+        if response.status!=200:raise RuntimeError("Model calibration HTTP "+str(response.status))
+        parts=[]
+        for line in response:
+            if not line.startswith(b"data:"):continue
+            try:event=json.loads(line[5:])
+            except ValueError:continue
+            if event.get("type")=="response.output_text.delta":parts.append(event["delta"])
+            if event.get("type")=="response.completed":
+                r=event["response"];usage=r.get("usage") or {}
+                if r.get("model")!=MODEL or r.get("status")!="completed" or not isinstance(usage.get("input_tokens"),int):break
+                return "".join(parts),{"request":response.getheader("x-9router-request-id"),"input":usage["input_tokens"],
+                      "cached":(usage.get("input_tokens_details") or {}).get("cached_tokens",0),"output":usage["output_tokens"]}
+        raise RuntimeError("Model calibration incomplete")
+    finally:conn.close()
+
+
+def measure(bundle,worker,key,profile,mode,variant,level):
+    data,question,expected=tasks(variant)[profile]
+    system="Follow the requested format exactly. Use the provided source as evidence."
+    if mode in ("ponytail","caveman"):
+        system+="\n\n"+json.loads((bundle/"prompts.json").read_text())[mode][level]
+    inputs=[]
+    tools=[]
+    if data is not None:
+        content=worker.verified_text(data) if mode=="headroom" else worker.verified_search(data) if mode=="rtk" else data
+        inputs=[message("user","Read the supplied tool output."),{"type":"function_call","call_id":"call_fixture","name":"read_fixture","arguments":"{}"},
+                {"type":"function_call_output","call_id":"call_fixture","output":content}]
+        tools=[{"type":"function","name":"read_fixture","description":"Read synthetic test records.","parameters":{"type":"object","properties":{},"additionalProperties":False}}]
+    inputs.append(message("user",question))
+    session=str(uuid.uuid4());body={"instructions":system,"input":inputs,"tools":tools}
+    raw,stats=query(key,session,body)
+    stats.update(profile=profile,mode=mode,level=level,variant=variant,correct=grade(profile,raw,expected))
+    if profile=="finance":
+        follow="Return only the invoice IDs joined by commas in order, preserving duplicates. No quotes, spaces or other characters."
+        replay_text,replay=query(key,session,{**body,"input":inputs+[message("assistant",raw),message("user",follow)]})
+        replay["correct"]=replay_text.strip()==",".join(expected["invoice_ids"])
+        stats["replay"]=replay;stats["correct"] = stats["correct"] and replay["correct"]
+    return stats
+
+
+def decide(records):
+    candidates={"finance":"headroom","pricing":"headroom","legal":"headroom","development":"ponytail","handoff":"caveman","search":"rtk"}
+    summary={};profiles={};levels={};allowed={}
+    for domain,mode in candidates.items():
+        grouped=defaultdict(list)
+        for row in records:
+            if row["profile"]==domain:
+                grouped["off" if row["mode"]=="off" else row["level"]].append(row)
+        stats={level:{"passes":sum(r["correct"] for r in rows),"runs":len(rows),
+                      "input":statistics.mean(r["input"] for r in rows),"output":statistics.mean(r["output"] for r in rows)}
+               for level,rows in grouped.items()}
+        control=stats["off"];eligible=[]
+        for level,test in stats.items():
+            if level=="off" or test["runs"]<2 or test["passes"]!=test["runs"]:continue
+            # Code is scored against a truth table and tests that kill four broken implementations.
+            # Voice compression must reduce output. Tool compression must reduce measured input.
+            benefit=(mode=="ponytail" or (mode=="caveman" and test["output"]<control["output"])
+                     or (mode in ("headroom","rtk") and test["input"]<control["input"]))
+            if benefit:
+                eligible.append(level)
+                if level not in allowed.setdefault(mode,[]):allowed[mode].append(level)
+        chosen=min(eligible,key=lambda level:(stats[level]["output"],stats[level]["input"],level!="full")) if eligible else None
+        profiles[domain]=mode if chosen else "off"
+        if chosen:levels[domain]=chosen
+        summary[domain]={"modes":stats,"mode":mode,"qualified":chosen}
+    profiles["general"]="headroom" if all(profiles[d]=="headroom" for d in ("finance","pricing","legal")) else "off"
+    levels["general"]="full"
+    return {"profiles":profiles,"levels":levels,"allowed":allowed,"summary":summary}
+
+
+def select_codec(worker):
+    fixtures=[tasks(0)[n][0] for n in ("finance","pricing","legal")]
+    receipts={}
+    for name in ("densify","agent-lossless"):
+        saved=0
+        for raw in fixtures:
+            emitted=worker.verified_text(raw, name)
+            if emitted!=raw:
+                assert worker.exact_json(json.dumps(worker.expand_compacted(emitted[len(worker.PREFIX):])))==worker.exact_json(raw)
+            saved+=worker.token_count(raw)-worker.token_count(emitted)
+        receipts[name]=saved
+    chosen=max(receipts, key=lambda k:(receipts[k],k=="densify"))
+    return chosen,receipts
+
+
+
+def main():
+    bundle=Path(sys.argv[1]).resolve();worker=load_worker(bundle)
+    codec,codec_trials=select_codec(worker);os.environ["STUDIO_SAVER_CODEC"]=codec
+    proc=subprocess.Popen([sys.executable,"-u",str(bundle/"worker.py"),"--port","0"],stdout=subprocess.PIPE)
+    try:
+        if not select.select([proc.stdout],[],[],20)[0]:raise RuntimeError("Candidate worker did not announce readiness")
+        port=int(json.loads(proc.stdout.readline())["port"]);url=f"http://127.0.0.1:{port}"
+        with urlopen(url+"/health",timeout=5) as resp:health=json.load(resp)
+        manifest=json.loads((bundle/"manifest.json").read_text())
+        if health["version"]!=manifest["versions"]["headroom"].lstrip("v"):raise ValueError("Candidate worker version mismatch")
+        invariants=structural(bundle,worker,url)
+        with sqlite3.connect((DATA/"db/data.sqlite").as_uri()+"?mode=ro",uri=True) as db:
+            row=db.execute("select key from apiKeys where name=? and isActive=1 and accessRestricted=0",("Default Key",)).fetchone()
+        if not row:raise RuntimeError("Router calibration credential unavailable")
+        candidates={"finance":"headroom","pricing":"headroom","legal":"headroom","development":"ponytail","handoff":"caveman","search":"rtk"}
+        queue=[]
+        for i in (0,1):
+            for domain,mode in candidates.items():
+                options=[("off","full")]+[(mode,level) for level in (("lite","full","ultra") if mode in ("ponytail","caveman") else ("full",))]
+                for m,level in (options if i==0 else reversed(options)):
+                    queue.append((domain,m,i,level))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda args:measure(bundle,worker,row[0],*args),queue))
+        quality=decide(results)
+        quality.update(model=MODEL,headroomCodec=codec,codecTrialSavings=codec_trials,structural=invariants,measurements=results,testedAt=time.time())
+        (bundle/"quality.json").write_text(json.dumps(quality,indent=2)+"\n")
+        print(json.dumps(quality["profiles"]),flush=True)
+    finally:
+        proc.terminate();proc.wait(timeout=10)
+
+
+if __name__=="__main__":main()

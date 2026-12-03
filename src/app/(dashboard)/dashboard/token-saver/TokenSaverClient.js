@@ -13,6 +13,8 @@ import {
 export default function TokenSaverClient() {
   const [rtkEnabled, setRtkEnabledState] = useState(true);
   const [headroomEnabled, setHeadroomEnabled] = useState(false);
+  const [releaseStatus, setReleaseStatus] = useState(null);
+  const [releasePolicy, setReleasePolicy] = useState(false);
   const [verifiedLossless, setVerifiedLossless] = useState(false);
   const [headroomUrl, setHeadroomUrl] = useState("http://localhost:8787");
   const [headroomTimeoutMs, setHeadroomTimeoutMs] = useState(3000);
@@ -441,6 +443,7 @@ export default function TokenSaverClient() {
           setRtkEnabledState(data.rtkEnabled !== false);
           setHeadroomEnabled(!!data.headroomEnabled);
           setVerifiedLossless(!!data.headroomVerifiedLossless);
+          setReleasePolicy(!!data.studioSaverManaged);
           setHeadroomUrl(data.headroomUrl || "http://localhost:8787");
           if (typeof data.headroomTimeoutMs === "number") setHeadroomTimeoutMs(data.headroomTimeoutMs);
           setCodeAware(data.headroomCodeAware === true);
@@ -461,6 +464,7 @@ export default function TokenSaverClient() {
       } catch {}
     };
     loadSettings();
+    fetch("/api/studio/token-savers", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).then(setReleaseStatus).catch(() => {});
   }, [refreshHeadroomStatus, refreshPxpipeStatus, runPxpipeHealth]);
 
   const headroomRunning = !!headroomStatus.running;
@@ -506,6 +510,30 @@ export default function TokenSaverClient() {
             Token Saver
           </h2>
         </div>
+        {releaseStatus?.installed && (
+          <div className="py-4 border-b border-border space-y-2">
+            <div className="flex items-center justify-between gap-4">
+              <p className="font-medium">Use release-tested settings</p>
+              <Toggle ariaLabel="Use release-tested settings" checked={releasePolicy} onChange={async () => {
+                const next = !releasePolicy;
+                const response = await fetch("/api/settings", { method: "PATCH",
+                  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ studioSaverManaged: next }) });
+                if (response.ok) setReleasePolicy(next);
+              }} />
+            </div>
+            <p className="text-sm text-text-muted">
+              {Object.entries(releaseStatus.versions).map(([tool, version]) => tool + " " + version).join(" · ")}
+            </p>
+            <p className="text-sm text-text-muted">
+              New chats use the general profile. Start a chat with /saver and a profile name to select its tested setting.
+              Existing chats keep their initial release and profile.
+            </p>
+            <p className="text-sm text-text-muted">
+              {Object.entries(releaseStatus.profiles).map(([domain, mode]) => domain + " → " + mode).join(" · ")}
+            </p>
+            {releaseStatus.update?.error && <p className="text-sm text-warning">{releaseStatus.update.error}</p>}
+          </div>
+        )}
         <div className="flex items-center justify-between py-4 border-b border-border gap-4">
           <div className="min-w-0 flex-1">
             <p className="font-medium">Verified lossless mode</p>

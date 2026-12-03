@@ -457,6 +457,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       clientSignal: request?.signal,
       apiKey,
       ccFilterNaming: !!chatSettings.ccFilterNaming,
+      studioSaverManaged: !!chatSettings.studioSaverManaged,
       rtkEnabled: !!chatSettings.rtkEnabled,
       headroomEnabled: !!chatSettings.headroomEnabled,
       headroomUrl: chatSettings.headroomUrl || DEFAULT_HEADROOM_URL,

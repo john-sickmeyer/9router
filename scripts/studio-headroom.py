@@ -4,11 +4,14 @@ import argparse
 import copy
 import hashlib
 import json
+import os
+import re
+import subprocess
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from importlib.metadata import version
 
 import tiktoken
-from headroom import densify
+from headroom import compress as agent_compress, densify
 from headroom.transforms.compaction_codec import contains_removal_marker, expand_compacted, is_compacted
 
 MODE = "verified-lossless-v1"
@@ -47,13 +50,17 @@ def token_count(text):
     return len(ENCODING.encode(text, disallowed_special=()))
 
 
-def verified_text(original):
+def verified_text(original, codec=None):
     try:
         expected = exact_json(original)
         if not isinstance(expected, list) or not expected:
             return original
         source = [{"role": "tool", "tool_call_id": "verified", "content": original}]
-        result = densify(copy.deepcopy(source), model="gpt-4o", model_limit=128000, protect_recent=0)
+        codec = codec or os.environ.get("STUDIO_SAVER_CODEC", "densify")
+        if codec == "agent-lossless":
+            result = agent_compress(copy.deepcopy(source), model="gpt-4o", model_limit=128000, mode="agent", protect_recent=0)
+        else:
+            result = densify(copy.deepcopy(source), model="gpt-4o", model_limit=128000, protect_recent=0)
         candidate = result.messages[0]["content"]
         if not result.lossless or not is_compacted(candidate) or contains_removal_marker(candidate):
             return original
@@ -70,9 +77,59 @@ def verified_text(original):
         return original
 
 
-def compress(payload):
+RTK_MODE = "verified-rtk-v1"
+SEARCH_ROW = re.compile(r"^([^:\r\n]+):([1-9][0-9]*):(.+)$")
+GROUP = re.compile(r"^\[file\] (.+) \(([0-9]+)\):$")
+MATCH = re.compile(r"^ +([1-9][0-9]*): (.+)$")
+
+
+def expand_search(compact):
+    lines = compact.splitlines()
+    header = re.fullmatch(r"([0-9]+) matches in ([0-9]+)F:", lines[0]) if lines else None
+    if not header:
+        return None
+    rows, groups, remaining, filename = [], 0, 0, ""
+    for line in lines[1:]:
+        if not line:
+            continue
+        group = GROUP.fullmatch(line)
+        if group and remaining == 0:
+            filename, count = group.groups()
+            groups += 1
+            remaining = int(count)
+            continue
+        hit = MATCH.fullmatch(line)
+        if not hit or remaining <= 0:
+            return None
+        rows.append(f"{filename}:{hit[1]}:{hit[2]}\n")
+        remaining -= 1
+    if remaining or len(rows) != int(header[1]) or groups != int(header[2]):
+        return None
+    return "".join(rows)
+
+
+def verified_search(original):
+    binary = os.environ.get("STUDIO_RTK_BINARY")
+    if not binary or not 500 <= len(original) <= 524288 or not original.endswith("\n"):
+        return original
+    if not all(SEARCH_ROW.fullmatch(row) for row in original[:-1].split("\n")):
+        return original
+    try:
+        result = subprocess.run([binary, "pipe", "--filter", "grep"], input=original.encode(),
+                                capture_output=True, timeout=1, check=True)
+        candidate = result.stdout.decode()
+        if expand_search(candidate) != original:
+            return original
+        if len(result.stdout) >= len(original.encode()) or token_count(candidate) >= token_count(original):
+            return original
+        return candidate
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return original
+
+
+def compress(payload, mode=MODE):
     messages = payload.get("messages")
-    if payload.get("verification") != MODE or not isinstance(messages, list) or len(messages) > 1024:
+    if payload.get("verification") != mode or not isinstance(messages, list) or len(messages) > 1024:
         raise ValueError("Expected verified tool messages")
     for message in messages:
         if (not isinstance(message, dict) or set(message) != {"role", "tool_call_id", "content"}
@@ -83,12 +140,12 @@ def compress(payload):
     before = after = 0
     for message in messages:
         original = message["content"]
-        candidate = verified_text(original)
+        candidate = verified_search(original) if mode == RTK_MODE else verified_text(original)
         output.append({**message, "content": candidate})
         proofs.append({"original_sha256": digest(original), "compressed_sha256": digest(candidate)})
         before += token_count(original)
         after += token_count(candidate)
-    return {"messages": output, "verification": MODE, "proofs": proofs,
+    return {"messages": output, "verification": mode, "proofs": proofs,
             "tokens_before": before, "tokens_after": after, "tokens_saved": before - after,
             "tokenizer": "cl100k_base", "lossless": True}
 
@@ -114,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
                          "checks": {"kompress": {"enabled": False}, "code_aware": {"enabled": False}}})
 
     def do_POST(self):
-        if self.path != "/v1/compress":
+        if self.path not in ("/v1/compress", "/rtk/v1/compress"):
             self.reply(404, {"error": "Not found"})
             return
         try:
@@ -125,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError("Expected object")
-            result = compress(payload)
+            result = compress(payload, RTK_MODE if self.path.startswith("/rtk/") else MODE)
         except (ValueError, TypeError):
             self.reply(400, {"error": "Invalid verified compression request"})
             return
@@ -144,4 +201,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     # Warm the deterministic pipeline before advertising readiness.
     verified_text(json.dumps([{"id": i, "status": "ready"} for i in range(100)]))
-    HTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+    server = HTTPServer(("127.0.0.1", args.port), Handler)
+    if args.port == 0:
+        print(json.dumps({"port": server.server_port}), flush=True)
+    server.serve_forever()

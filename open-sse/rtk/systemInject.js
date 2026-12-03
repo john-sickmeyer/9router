@@ -74,8 +74,8 @@ function isKiroBody(body) {
 // whole string), not as a substring of unrelated text.
 function hasPrompt(haystack, prompt) {
   if (!haystack || typeof haystack !== "string") return false;
-  if (haystack === prompt) return true;
-  return haystack.split(SEP).includes(prompt);
+  // Match both paragraph boundaries even when the prompt itself spans paragraphs.
+  return (SEP + haystack + SEP).includes(SEP + prompt + SEP);
 }
 
 function dedupStringAppend(curr, prompt) {

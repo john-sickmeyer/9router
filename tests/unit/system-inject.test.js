@@ -12,6 +12,25 @@ const SEP = "\n\n";
 const P1 = "CAVEMAN_TEST_PROMPT_AAA";
 const P2 = "PONYTAIL_TEST_PROMPT_BBB";
 
+describe("multiline system prompts", () => {
+  const prompt = "First rule.\n\nSecond rule.";
+
+  it("keeps exactly one copy when a later modifier and a retry follow", () => {
+    const body = { instructions: "Existing instruction.", input: [] };
+    injectSystemPrompt(body, FORMATS.OPENAI_RESPONSES, prompt);
+    injectSystemPrompt(body, FORMATS.OPENAI_RESPONSES, P2);
+    injectSystemPrompt(body, FORMATS.OPENAI_RESPONSES, prompt);
+    expect(body.instructions).toBe(["Existing instruction.", prompt, P2].join(SEP));
+  });
+
+  it("still appends a complete prompt when only an embedded substring matches", () => {
+    const original = "prefix " + prompt + " suffix";
+    const body = { instructions: original, input: [] };
+    injectSystemPrompt(body, FORMATS.OPENAI_RESPONSES, prompt);
+    expect(body.instructions).toBe(original + SEP + prompt);
+  });
+});
+
 describe("system-inject chat messages", () => {
   it("appends TEXT block to existing system string with SEP", () => {
     const body = { messages: [{ role: ROLE.SYSTEM, content: "hello" }, { role: ROLE.USER, content: "hi" }] };

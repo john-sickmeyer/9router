@@ -27,6 +27,8 @@ import { handleStreamingResponse, buildOnStreamComplete } from "./chatCore/strea
 import { detectClientTool, isNativePassthrough } from "../utils/clientDetector.js";
 import { dedupeTools } from "../utils/toolDeduper.js";
 import { takeRenamedToolNames } from "../utils/opencodeFingerprint.js";
+import { selectStudioSaver } from "../rtk/studioSavers.js";
+import { injectSystemPrompt } from "../rtk/systemInject.js";
 import { injectCaveman } from "../rtk/caveman.js";
 import { injectPonytail } from "../rtk/ponytail.js";
 import { injectCustomPrompt } from "../rtk/customPrompt.js";
@@ -69,7 +71,7 @@ export function stripContinuityFields(body) {
   return body;
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomVerifiedLossless, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, requestControls, onControlEvent, onProviderHeaders, clientSignal, ultrafastSample }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, studioSaverManaged, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomVerifiedLossless, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, requestControls, onControlEvent, onProviderHeaders, clientSignal, ultrafastSample }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
   // Stable per-session color so all lines of one CLI conversation share a tag
@@ -147,17 +149,40 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     && isFableCreditModel(upstreamModel)
     && (provider === "anthropic" || (provider === "claude" && clientTool === "claude"));
 
+  const managedStudio = process.env.STUDIO_CURATED_CATALOG === "1" && Boolean(process.env.STUDIO_RELEASE);
+  const protectedClaude = (provider === "claude" || provider === "anthropic") && (preserveFableHistory
+    || body.thinking?.type === "adaptive" || body.thinking?.type === "enabled"
+    || body.messages?.some?.((m) => Array.isArray(m?.content) && m.content.some((c) => c?.signature || c?.type === "redacted_thinking")));
+  const managedSaver = managedStudio && !protectedClaude ? selectStudioSaver({
+    body, headers: clientRawRequest?.headers, apiKey,
+    settings: { managed: studioSaverManaged, verified: headroomVerifiedLossless, headroom: headroomEnabled,
+      rtk: rtkEnabled, caveman: cavemanEnabled, cavemanLevel, ponytail: ponytailEnabled, ponytailLevel },
+  }) : null;
+  if (managedStudio) {
+    // The Studio bundle supplies released prompts and a verified native RTK worker.
+    // Unqualified or unavailable managed modes pass the original request through.
+    rtkEnabled = cavemanEnabled = ponytailEnabled = false;
+    if (studioSaverManaged) customPromptEnabled = pxpipeEnabled = false;
+    headroomEnabled = ["headroom", "rtk"].includes(managedSaver?.mode);
+    headroomVerifiedLossless = headroomEnabled || headroomVerifiedLossless;
+    if (headroomEnabled) headroomUrl = managedSaver.url;
+  }
   // Verified mode must not inherit a lossy transform before or after verification.
   if (headroomVerifiedLossless) {
     rtkEnabled = cavemanEnabled = ponytailEnabled = customPromptEnabled = pxpipeEnabled = false;
   }
   // Per-request opt-out: client can bypass all token savers via header
-  const tokenSaverEnabled = !preserveFableHistory && clientRawRequest?.headers?.[TOKEN_SAVER_HEADER]?.toLowerCase() !== "off";
+  const tokenSaverEnabled = !preserveFableHistory && !(managedStudio && protectedClaude) && clientRawRequest?.headers?.[TOKEN_SAVER_HEADER]?.toLowerCase() !== "off";
 
   // Cursor's translator rewrites tool_result into user text, so RTK must run on
   // the source body before translation. Every other pair translates the tool
   // shapes 1:1 — keep the post-translate pass there so those providers are
   // untouched (and a retry never re-compresses an already-compressed body).
+  const managedCursorRtk = provider === "cursor" && managedSaver?.mode === "rtk" && tokenSaverEnabled;
+  if (managedCursorRtk) {
+    await compressWithHeadroom(body, { enabled: true, url: headroomUrl, model: upstreamModel, format: sourceFormat,
+      verified: true, method: "rtk", timeoutMs: headroomTimeoutMs });
+  }
   const preTranslateRtk = provider === "cursor"
     ? compressMessages(body, tokenSaverEnabled && rtkEnabled)
     : null;
@@ -318,7 +343,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Headroom: optional external proxy compression; fail open if proxy is absent.
   const headroomDiagnostics = {};
-  const headroomStats = await compressWithHeadroom(translatedBody, { enabled: tokenSaverEnabled && headroomEnabled, url: headroomUrl, model: upstreamModel, format: finalFormat, compressUserMessages: headroomCompressUserMessages, verified: headroomVerifiedLossless, timeoutMs: headroomTimeoutMs, diagnostics: headroomDiagnostics });
+  const headroomStats = await compressWithHeadroom(translatedBody, { enabled: tokenSaverEnabled && headroomEnabled && !managedCursorRtk, method: managedSaver?.mode, url: headroomUrl, model: upstreamModel, format: finalFormat, compressUserMessages: headroomCompressUserMessages, verified: headroomVerifiedLossless, timeoutMs: headroomTimeoutMs, diagnostics: headroomDiagnostics });
   const headroomLine = formatHeadroomLog(headroomStats);
   const headroomSizeLine = formatHeadroomSizeLog(headroomDiagnostics);
   if (headroomLine) {
@@ -338,6 +363,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     xf.push("REAALLOW");
   }
 
+  if (tokenSaverEnabled && managedSaver?.prompt) {
+    injectSystemPrompt(translatedBody, finalFormat, managedSaver.prompt);
+    xf.push(managedSaver.mode.toUpperCase() + ":" + managedSaver.level);
+  }
   // Caveman: inject terse-style system prompt
   if (tokenSaverEnabled && cavemanEnabled && cavemanLevel) {
     injectCaveman(translatedBody, finalFormat, cavemanLevel);
@@ -357,7 +386,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // PXPIPE: image bulky context (Claude-format bodies only), last saver before dispatch
   let pxpipeSummary = null;
-  if (!preserveFableHistory && pxpipeEnabled) {
+  if (tokenSaverEnabled && pxpipeEnabled) {
     const pxpipeResult = await compressWithPxpipe(translatedBody, {
       enabled: true, format: finalFormat, model: upstreamModel,
       minChars: pxpipeMinChars, timeoutMs: pxpipeTimeoutMs, transform: pxpipeTransform,
@@ -579,6 +608,11 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // All client formats and conversion errors share the same actual upstream quota.
   const lithosHeaders = provider === "lithosai" ? upstreamResponseHeaders(providerResponse.headers, provider) : null;
   function withUpstreamQuota(result) {
+    if (managedStudio && result?.response?.headers) {
+      result.response.headers.set("x-9router-token-saver", managedSaver?.mode || "off");
+      if (managedSaver) result.response.headers.set("x-9router-saver-release", managedSaver.id);
+      if (headroomStats) result.response.headers.set("x-9router-verified-tokens-saved", String(headroomStats.tokens_saved || 0));
+    }
     if (lithosHeaders) {
       for (const [name, value] of Object.entries(lithosHeaders)) {
         if (name === "access-control-expose-headers") result.response.headers.append(name, value);

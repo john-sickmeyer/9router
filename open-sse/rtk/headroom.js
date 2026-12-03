@@ -107,7 +107,7 @@ function hasUnsafeResponsesInputForCompression(body) {
 
 // Project tool text only (JSON arrays in verified mode). Keep native protocol
 // items instead of round-tripping the conversation through a translator.
-function collectToolOutputText(body, format, verified = false) {
+function collectToolOutputText(body, format, verified = false, method = "headroom") {
   const messages = [];
   const targets = [];
   const visit = (object, key, depth = 0) => {
@@ -117,7 +117,9 @@ function collectToolOutputText(body, format, verified = false) {
       if (!value.trim()) return;
       if (verified) {
         // No JSON.parse here: it rounds large integers before verification.
-        if (!value.trimStart().startsWith("[")) return;
+        if (method === "rtk") {
+          if (value.length < 500 || !/^[^:\r\n]+:[1-9]\d*:/.test(value)) return;
+        } else if (!value.trimStart().startsWith("[")) return;
       } else {
         try { JSON.parse(value); return; } catch { /* plain text */ }
       }
@@ -159,7 +161,7 @@ function collectToolOutputText(body, format, verified = false) {
       if (message?.role === ROLE.TOOL) visit(message, "content");
       if (message?.role === ROLE.USER && Array.isArray(message.content)) {
         for (const part of message.content) {
-          if (part?.type === CLAUDE_BLOCK.TOOL_RESULT) visit(part, "content");
+          if (part?.type === CLAUDE_BLOCK.TOOL_RESULT && !part.is_error) visit(part, "content");
         }
       }
     }
@@ -169,8 +171,8 @@ function collectToolOutputText(body, format, verified = false) {
   return { messages, targets };
 }
 
-function verifyToolOutputResponse(projection, data) {
-  if (data?.verification !== HEADROOM_VERIFIED_MODE || data.lossless !== true
+function verifyToolOutputResponse(projection, data, contract = HEADROOM_VERIFIED_MODE) {
+  if (data?.verification !== contract || data.lossless !== true
     || data.proofs?.length !== projection.messages.length
     || data.messages?.length !== projection.messages.length) return false;
   const digest = (text) => createHash("sha256").update(text).digest("hex");
@@ -410,7 +412,7 @@ async function callCompress(url, messages, model, timeoutMs, compressUserMessage
   const endpoint = buildCompressEndpoint(url);
   diagnostics.endpoint = maskEndpoint(endpoint);
   const payload = { messages, model };
-  if (verified) payload.verification = HEADROOM_VERIFIED_MODE;
+  if (verified) payload.verification = typeof verified === "string" ? verified : HEADROOM_VERIFIED_MODE;
   if (compressUserMessages) payload.config = { compress_user_messages: true };
   let res;
   try {
@@ -438,7 +440,7 @@ async function callCompress(url, messages, model, timeoutMs, compressUserMessage
 
 // Compress request body via Headroom proxy. Fail-open: returns null on any error.
 // Project native text into the proxy's OpenAI shape without rewriting protocol blocks.
-export async function compressWithHeadroom(body, { enabled, url, model, format, compressUserMessages, verified = false, timeoutMs = DEFAULT_TIMEOUT_MS, diagnostics = null } = {}) {
+export async function compressWithHeadroom(body, { enabled, url, model, format, compressUserMessages, verified = false, method = "headroom", timeoutMs = DEFAULT_TIMEOUT_MS, diagnostics = null } = {}) {
   timeoutMs = normalizeTimeout(timeoutMs);
   if (!enabled) {
     setDiagnostic(diagnostics, "disabled");
@@ -456,7 +458,7 @@ export async function compressWithHeadroom(body, { enabled, url, model, format, 
   try {
     if (diagnostics) diagnostics.before = captureSizeSnapshot(body);
 
-    const toolOutputs = collectToolOutputText(body, format, verified);
+    const toolOutputs = collectToolOutputText(body, format, verified, method);
     if (verified && !toolOutputs) {
       setDiagnostic(diagnostics, "unsupported native tool-output shape");
       return null;
@@ -466,8 +468,9 @@ export async function compressWithHeadroom(body, { enabled, url, model, format, 
         setDiagnostic(diagnostics, verified ? "no eligible JSON tool output" : "no eligible plain-text tool output");
         return null;
       }
-      const data = await callCompress(url, toolOutputs.messages, model, timeoutMs, verified ? false : compressUserMessages, diagnostics || {}, verified);
-      if (verified && !verifyToolOutputResponse(toolOutputs, data)) {
+      const contract = method === "rtk" ? "verified-rtk-v1" : HEADROOM_VERIFIED_MODE;
+      const data = await callCompress(url, toolOutputs.messages, model, timeoutMs, verified ? false : compressUserMessages, diagnostics || {}, verified && contract);
+      if (verified && !verifyToolOutputResponse(toolOutputs, data, contract)) {
         setDiagnostic(diagnostics, "proxy response missing or mismatched lossless verification");
         return null;
       }
