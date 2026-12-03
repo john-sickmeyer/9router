@@ -7,6 +7,7 @@
     },
     "CUAD": {
       "authors": "The Atticus Project and Hendrycks et al. (2021)",
+      "scorer": "https://github.com/The-Atticus-Project/cuad/blob/67faa0e6023b04fcaae6cc09497ab00e5d63a2a2/evaluate.py",
       "source": "https://github.com/TheAtticusProject/cuad/blob/67faa0e6023b04fcaae6cc09497ab00e5d63a2a2/data.zip",
       "license": "CC BY 4.0"
     }
@@ -218,7 +219,11 @@
         "( 11 ) excludes 450000 unvested restricted stock units .",
         "( 12 ) excludes 400000 unvested restricted stock units. ."
       ],
-      "answer": 364400
+      "answer": 364400,
+      "sourceReview": {
+        "answer": 362400,
+        "reason": "The supplied table lists 362400. Footnote (10) states that this includes the 2000 shares held indirectly. The published program adds those 2000 a second time."
+      }
     },
     {
       "dataset": "CUAD",

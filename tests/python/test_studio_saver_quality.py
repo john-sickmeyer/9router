@@ -65,8 +65,34 @@ class QualityOracles(unittest.TestCase):
             self.assertEqual(files, {"source.py": "pass"})
             return {"correct": True, "safe": True}
         def ask(system, question, model):
+            if question in fidelity:
+                self.assertTrue(system.startswith("Respond to the user's request."))
             return json.dumps({"files": {"source.py": "pass"}}), {"input": 1, "output": 1}
         with patch.object(bench, "grade_patch", side_effect=grade):
             results = bench.models((directory, tasks, fidelity, lambda text, checks: []), prompts, q.MODELS, ask)
         self.assertEqual(len(results), 88)
         self.assertTrue(all(row["passed"] for row in results))
+
+    def test_public_coding_candidates_prioritize_regression_tests_within_safe_levels(self):
+        bench=q.benchmarks
+        sizes={"off":15,"lite":12,"full":13,"ultra":11}
+        rows=[{"tool":"ponytail","case":case,"level":level,"repeat":n,"model":model,"passed":True,
+               "verdict":{"linesAdded":size,"codeBytes":10*size,"caughtPublicRegression":level in ("full","ultra")}}
+              for level,size in sizes.items() for model in q.MODELS for case in bench.CODING_CASES for n in range(2)]
+        self.assertEqual(bench.coding_levels(rows,q.MODELS,["lite","full"]),["full","lite"])
+        self.assertEqual(bench.coding_levels(rows,q.MODELS,[]),[])
+
+    def test_cuad_score_preserves_published_overlap_and_quote_completeness(self):
+        answer="Florida law governs without regard to conflict of laws."
+        source="Governing Law: "+answer
+        question={"id":"contract__Governing Law","answers":[answer]}
+        result=q.benchmarks.clause_score(question,[source],source)
+        self.assertTrue(result["publishedMatch"] and result["sourceQuoted"] and result["completeClause"])
+        self.assertFalse(result["exactSpan"])
+        short=q.benchmarks.clause_score(question,["Florida law governs without regard"],source)
+        self.assertTrue(short["publishedMatch"])
+        self.assertFalse(short["completeClause"])
+        empty={"id":"contract__Exclusivity","answers":[]}
+        self.assertTrue(q.benchmarks.clause_score(empty,[],source)["publishedMatch"])
+        self.assertFalse(q.benchmarks.clause_score(empty,[answer],source)["publishedMatch"])
+        self.assertFalse(q.benchmarks.clause_score(empty,None,source)["sourceQuoted"])

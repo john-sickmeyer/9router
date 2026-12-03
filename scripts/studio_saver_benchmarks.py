@@ -233,7 +233,10 @@ def models(prepared, prompts, model_names, ask):
             question=case["prompt"]+"\n\nRepository files\n"+json.dumps(case["seed"],ensure_ascii=False)
             if level!="off": system+="\n\n"+prompts[tool][level]
         else:
-            system="" if level=="off" else "Answer concisely."
+            # An empty system message selects the gateway's much longer default.
+            # Hold the common instruction constant across every writing arm.
+            system="Respond to the user's request."
+            if level!="off": system+="\n\nAnswer concisely."
             if level not in ("off","terse"): system+="\n\n"+prompts[tool][level]
             question=fidelity[case_id]["prompt"]
         answer,stats=ask(system,question,model)
@@ -251,14 +254,15 @@ def models(prepared, prompts, model_names, ask):
         return list(pool.map(probe,queue))
 
 
-def coding_level(records, models):
+def coding_levels(records, models, safe_levels):
     rows=[r for r in records if r["tool"]=="ponytail"]
     candidates=[]
     def group(level, model):
         return {(r["case"],r["repeat"]):r for r in rows if r["level"]==level and r["model"]==model}
     for level in ("lite","full","ultra"):
+        if level not in safe_levels: continue
         improved=False
-        code_sizes=[]
+        code_sizes,regressions_caught=[],[]
         for model in models:
             current, baseline = group(level,model),group("off",model)
             if set(current)!={(case, n) for case in CODING_CASES for n in range(2)} or set(baseline)!=set(current) or not all(r["passed"] for r in current.values()):
@@ -276,9 +280,30 @@ def coding_level(records, models):
                 break
             improved |= quality_gain or (lines(current)<lines(baseline) and size(current)<size(baseline))
             code_sizes.append(size(current))
+            regressions_caught.append(detects(current))
         else:
-            if improved: candidates.append((sum(code_sizes), level!="full", level))
-    return min(candidates)[-1] if candidates else "off"
+            if improved: candidates.append((-sum(regressions_caught),sum(code_sizes),level!="full",level))
+    return [item[-1] for item in sorted(candidates)]
+
+
+def clause_score(question, predicted, source):
+    """CUAD evaluate.py's fixed-prediction word overlap, plus Studio’s quotation checks."""
+    answers=question["answers"]
+    valid=isinstance(predicted,list) and all(isinstance(x,str) and x.strip() for x in predicted)
+    def words(text):
+        return set(text.translate(str.maketrans({".":"",",":"",";":"",":":"","/":" "})).lower().split(" "))
+    def matches(answer,prediction):
+        a,b=words(answer),words(prediction)
+        return len(a & b)/len(a | b)>=0.5 or ("Parties" in question["id"] and answer in prediction)
+    norm=lambda text:" ".join(text.split())
+    if not valid:
+        return dict(publishedMatch=False,sourceQuoted=False,completeClause=False,exactSpan=False)
+    found=all(any(matches(a,p) for p in predicted) for a in answers)
+    no_spurious=all(any(matches(a,p) for a in answers) for p in predicted)
+    return dict(publishedMatch=found and no_spurious,
+                sourceQuoted=all(norm(p) in norm(source) for p in predicted),
+                completeClause=all(any(norm(a) in norm(p) for p in predicted) for a in answers),
+                exactSpan=sorted(map(norm,predicted))==sorted(map(norm,answers)))
 
 
 def independent(filename, tools, render, ask, model_names):
@@ -301,18 +326,28 @@ def independent(filename, tools, render, ask, model_names):
             question="Return a JSON array in the following question order. Each element is an array of exact, complete source quotations, or [] when the requested clause is absent.\n"+"\n".join(q["question"] for q in sample["questions"])
         system, data=render(settings,raw)
         answer,receipt=ask(system,context,data,question,model)
-        try:
-            value=json.loads(answer)
-            if sample["dataset"]=="FinQA":
-                passed=type(value) in (int,float) and value==sample["answer"]
-            else:
-                norm=lambda text: " ".join(text.split())
-                passed=isinstance(value,list) and len(value)==len(sample["questions"]) and all(
-                    isinstance(got,list) and [norm(x) for x in got]==[norm(x) for x in q["answers"]]
-                    for got,q in zip(value,sample["questions"]))
-        except (ValueError,TypeError,AttributeError): passed=False
+        try: value=json.loads(answer)
+        except (ValueError,TypeError): value=None
+        if sample["dataset"]=="FinQA":
+            numeric=type(value) in (int,float)
+            details={"publishedMatch":numeric and value==sample["answer"],"publishedAnswer":sample["answer"],"observed":answer[:500]}
+            if "sourceReview" in sample:
+                details["sourceConsistent"]=numeric and value==sample["sourceReview"]["answer"]
+                details["sourceReview"]=sample["sourceReview"]
+            passed=details["publishedMatch"]
+        else:
+            shaped=isinstance(value,list) and len(value)==len(sample["questions"])
+            clauses={q["id"].split("__")[-1]:clause_score(q,value[i] if shaped else None,raw)
+                     for i,q in enumerate(sample["questions"])}
+            details={"clauses":clauses,"publishedMatch":all(c["publishedMatch"] for c in clauses.values()),
+                     "sourceConsistent":all(c["sourceQuoted"] and c["completeClause"] for c in clauses.values()),
+                     "exactSpan":all(c["exactSpan"] for c in clauses.values())}
+            if not details["exactSpan"]: details["observed"]=answer[:500]
+            passed=details["publishedMatch"] and details["sourceConsistent"]
+        prompt=[system,context,data,question,model]
         return {**receipt,"dataset":sample["dataset"],"case":sample["id"],"arm":arm,"model":model,
-                "passed":passed,"changedToolOutput":raw!=data,**({} if passed else {"observed":answer[:500]})}
+                "passed":passed,"changedToolOutput":raw!=data,
+                "inputSha256":hashlib.sha256(json.dumps(prompt,ensure_ascii=False).encode()).hexdigest(),**details}
     jobs=[(sample,model,arm) for sample in dataset["cases"] for model in model_names for arm in ("off","fixed")]
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         rows=list(pool.map(probe,jobs))

@@ -416,12 +416,14 @@ def fixed_tools(quality, codec, public):
             if not trial or len(terse)!=len(trial) or not all(r["passed"] for r in trial) or sum(r["input"]+r["output"] for r in trial)>=sum(r["input"]+r["output"] for r in terse):
                 writing="off"
                 break
-    ponytail=benchmarks.coding_level(public,MODELS)
-    if "ponytail:"+ponytail not in quality["safe"]["development"]: ponytail="off"
-    return {"headroom":{"mode":"verified-tables" if table=="headroom" else "off","codec":codec},
+    safe_levels=[level for level in ("lite","full","ultra") if "ponytail:"+level in quality["safe"]["development"]]
+    levels=benchmarks.coding_levels(public,MODELS,safe_levels)
+    common={"headroom":{"mode":"verified-tables" if table=="headroom" else "off","codec":codec},
             "caveman":{"tables":"verified-toon" if table=="caveman-data" else "off","writing":writing},
-            "rtk":{"mode":"verified-search" if quality["profiles"]["search"]=="rtk" else "off"},
-            "ponytail":{"coding":ponytail}}
+            "rtk":{"mode":"verified-search" if quality["profiles"]["search"]=="rtk" else "off"}}
+    for level in [*levels,"off"]:
+        for style in dict.fromkeys((writing,"off")):
+            yield {**common,"caveman":{**common["caveman"],"writing":style},"ponytail":{"coding":level}}
 
 
 def mixed(bundle, worker, key, tools, variant, model):
@@ -450,7 +452,6 @@ def mixed(bundle, worker, key, tools, variant, model):
 
 
 def qualify_fixed(bundle,worker,key,quality,individual,public,codec):
-    tools=fixed_tools(quality,codec,public)
     seen={(r["profile"],r["variant"],r["model"],r["inputSha256"]):r for r in individual}
     jobs=[(d,i,m) for i in range(3) for d in CONFIGURATIONS for m in MODELS]
     def evaluate(settings):
@@ -474,22 +475,23 @@ def qualify_fixed(bundle,worker,key,quality,individual,public,codec):
             return query(key,str(uuid.uuid4()),{"instructions":system,"input":items,"tools":[{"type":"function","name":"read_fixture","description":"Read the published evidence.","parameters":{"type":"object","properties":{}}}]},model,"xhigh")
         return benchmarks.independent(REPO/"scripts/studio_saver_independent_cases.json",settings,render,ask,MODELS)
     def regressions(result):
-        base={(r["model"],r["case"]):r["passed"] for r in result["runs"] if r["arm"]=="off"}
-        return [(r["model"],r["case"]) for r in result["runs"] if r["arm"]=="fixed" and not r["passed"] and base[r["model"],r["case"]]]
-    trials=evaluate(tools)
-    expert=independent(tools)
-    if (regressions(expert) or not all(r["correct"] for r in trials)) and (tools["ponytail"]["coding"]!="off" or tools["caveman"]["writing"]!="off"):
-        rejected={"tools":json.loads(json.dumps(tools)),"failed":[[r["profile"],r["model"],r["variant"]] for r in trials if not r["correct"]]}
-        quality["rejectedFixedPromptTrial"]=rejected
-        tools["ponytail"]["coding"]="off"
-        tools["caveman"]["writing"]="off"
+        base={(r["model"],r["case"]):r for r in result["runs"] if r["arm"]=="off"}
+        return [(r["model"],r["case"],field) for r in result["runs"] if r["arm"]=="fixed"
+                for field in ("publishedMatch","sourceConsistent")
+                if base[r["model"],r["case"]].get(field) is True and r.get(field) is not True]
+    candidates=quality["testedFixedCandidates"]=[]
+    for tools in fixed_tools(quality,codec,public):
+        print("Testing fixed settings:",json.dumps(tools),flush=True)
         trials=evaluate(tools)
         expert=independent(tools)
-    quality["independentBenchmarks"]=expert
-    quality["fixedTrials"]=trials
-    if regressions(expert): raise RuntimeError("Fixed settings regressed against public expert answers: "+str(regressions(expert)))
-    failures=[(r["profile"],r["model"],r["variant"]) for r in trials if not r["correct"]]
-    if failures: raise RuntimeError("Cross-domain fixed configuration failed: "+str(failures))
+        quality["independentBenchmarks"]=expert
+        quality["fixedTrials"]=trials
+        failures=[(r["profile"],r["model"],r["variant"]) for r in trials if not r["correct"]]
+        lost=regressions(expert)
+        candidates.append({"tools":tools,"studioFailures":failures,"expertRegressions":lost})
+        if not failures and not lost: break
+    else:
+        raise RuntimeError("Every eligible fixed configuration failed: "+json.dumps(candidates))
     routes={}
     for model in MODELS:
         groups=[]
@@ -501,7 +503,6 @@ def qualify_fixed(bundle,worker,key,quality,individual,public,codec):
         if not routes[model]: raise RuntimeError("No common tested transport for "+model)
     quality["fixedSettings"]={"version":1,"tools":tools,"routes":routes,"passed":len(trials),
                               "identicalProviderRequestsReused":sum(bool(r.get("identicalRequestReused")) for r in trials)}
-    quality["fixedTrials"]=trials
 
 
 def select_codec(worker):
@@ -581,6 +582,7 @@ def main():
         finally:
             if "fixedTrials" in quality: save_stage("fixedReview",quality["fixedTrials"])
             if "independentBenchmarks" in quality: save_stage("independentReview",quality["independentBenchmarks"])
+            if "testedFixedCandidates" in quality: save_stage("testedFixedCandidates",quality["testedFixedCandidates"])
         quality.update(models=list(MODELS),headroomCodec=codec,codecTrialSavings=codec_trials,structural=invariants,measurements=results,testedAt=time.time())
         (bundle/"quality.json").write_text(json.dumps(quality,indent=2)+"\n")
         print(json.dumps(quality["fixedSettings"]),flush=True)
