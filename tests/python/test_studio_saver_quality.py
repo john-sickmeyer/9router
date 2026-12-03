@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import pathlib
 import sys
 import unittest
@@ -39,3 +40,14 @@ class QualityOracles(unittest.TestCase):
         self.assertTrue(q.check_code(answer,"billing-fee"))
         self.assertFalse(q.check_code({**answer,"predicate":answer["predicate"].replace("+500","+0")},"billing-fee"))
         self.assertFalse(q.check_code({**answer,"tests":answer["tests"][1:]},"billing-fee"))
+
+    def test_handoff_negation_respects_job_names_and_approval_scope(self):
+        expected=q.tasks(2)["handoff"][2]
+        prefix="Retry NOTE-441 at 19:26 UTC in preview mode. Do not retry NOTE-998. "
+        def grade(note):
+            return q.grade("handoff",json.dumps({**expected,"handoff":note}),expected)
+        self.assertTrue(grade(prefix+"Owner approval is required before any writes."))
+        self.assertTrue(grade(prefix+"Do not write without owner approval."))
+        self.assertFalse(grade(prefix+"Owner approval is optional."))
+        self.assertFalse(grade(prefix+"Obtain owner approval first. You may write without owner approval."))
+        self.assertFalse(grade("Retry NOTE-441 at 19:26 UTC in preview mode. Retry NOTE-998. Obtain owner approval before any writes."))
