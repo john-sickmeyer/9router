@@ -55,7 +55,7 @@ def worker(revision):
                 child.terminate()
                 raise
         workers[directory.name] = (child, port, now)
-        return port
+        return directory.name, port
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -72,7 +72,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(413)
                 return
             body = self.rfile.read(size) if size else None
-            conn = http.client.HTTPConnection("127.0.0.1", worker(route[1]), timeout=12)
+            release, port = worker(route[1])
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=12)
             conn.request(self.command, "/" + route[2], body, {"Content-Type": "application/json"})
             response = conn.getresponse()
             data = response.read(LIMIT * 4 + 1)
@@ -81,6 +82,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(response.status)
             self.send_header("Content-Type", "application/json")
             self.send_header("X-9Router-Saver-Service", "managed")
+            self.send_header("X-9Router-Saver-Release", release)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)

@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import pathlib
 import tempfile
@@ -49,3 +50,9 @@ class SaverUpdates(unittest.TestCase):
         with mock.patch.object(u,"install_files") as install:
             u.update()
         install.assert_not_called()
+
+    def test_health_rejects_an_old_bundle_with_the_same_headroom_version(self):
+        response=io.BytesIO(b'{"mode":"verified-lossless-v1","version":"2.0.0"}')
+        response.headers={"X-9Router-Saver-Service":"managed","X-9Router-Saver-Release":self.old.name}
+        with mock.patch.object(u,"urlopen",return_value=response), self.assertRaisesRegex(ValueError,"different token saver release"):
+            u.service_health("",self.manifest)

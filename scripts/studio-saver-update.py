@@ -202,6 +202,9 @@ def service_health(prefix, manifest):
     with urlopen("http://127.0.0.1:8787/" + prefix + "health", timeout=20) as response:
         if response.headers.get("X-9Router-Saver-Service") != "managed":
             raise ValueError("Unexpected local token saver service")
+        expected = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+        if response.headers.get("X-9Router-Saver-Release") != expected:
+            raise ValueError("Managed worker is serving a different token saver release")
         health = json.load(response)
     if health.get("mode") != "verified-lossless-v1" or health.get("version") != manifest["versions"]["headroom"].lstrip("v"):
         raise ValueError("Managed worker version mismatch")

@@ -16,7 +16,7 @@ export async function GET() {
       try {
         const response = await fetch(url + "/health", { cache: "no-store", signal: AbortSignal.timeout(3000) });
         const health = await response.json();
-        if (response.ok && health.mode === "verified-lossless-v1") {
+        if (response.ok && response.headers.get("x-9router-saver-release") === managed.id && health.mode === "verified-lossless-v1") {
           status.version = health.version;
           status.canStart = false;
           status.extras = { code: false, ml: false };
