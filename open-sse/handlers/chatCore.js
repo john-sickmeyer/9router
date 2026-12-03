@@ -34,7 +34,7 @@ import { injectPonytail } from "../rtk/ponytail.js";
 import { injectCustomPrompt } from "../rtk/customPrompt.js";
 import { applyReaAllow } from "../translator/concerns/systemPrompt.js";
 import { compressMessages, formatRtkLog } from "../rtk/index.js";
-import { compressWithHeadroom, formatHeadroomLog, formatHeadroomSizeLog, isHeadroomPhantomSavings } from "../rtk/headroom.js";
+import { applyStudioSaverSteps, compressWithHeadroom, formatHeadroomLog, formatHeadroomSizeLog, isHeadroomPhantomSavings } from "../rtk/headroom.js";
 import { compressWithPxpipe } from "../rtk/pxpipe.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { isLithosKimiModel } from "../config/lithosai.js";
@@ -153,9 +153,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const protectedClaude = (provider === "claude" || provider === "anthropic") && (preserveFableHistory
     || body.thinking?.type === "adaptive" || body.thinking?.type === "enabled"
     || body.messages?.some?.((m) => Array.isArray(m?.content) && m.content.some((c) => c?.signature || c?.type === "redacted_thinking")));
-  const compatibleTransforms = !(studioSaverManaged && (customPromptEnabled || pxpipeEnabled));
-  const managedSaver = managedStudio && !protectedClaude && compatibleTransforms ? selectStudioSaver({
-    body, headers: clientRawRequest?.headers, apiKey, model: upstreamModel, provider,
+  const managedSaver = managedStudio && !protectedClaude ? selectStudioSaver({
+    headers: clientRawRequest?.headers, model: upstreamModel, provider,
     tier: requestControls?.tier || body.service_tier || "default", effort: requestControls?.effort || body.reasoning?.effort || body.reasoning_effort || "default",
     settings: { managed: studioSaverManaged, verified: headroomVerifiedLossless, headroom: headroomEnabled,
       rtk: rtkEnabled, caveman: cavemanEnabled, cavemanLevel, ponytail: ponytailEnabled, ponytailLevel },
@@ -164,9 +163,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     // The Studio bundle supplies released prompts and a verified native RTK worker.
     // Unqualified or unavailable managed modes pass the original request through.
     rtkEnabled = cavemanEnabled = ponytailEnabled = false;
-    headroomEnabled = ["headroom", "rtk", "caveman-data"].includes(managedSaver?.mode);
-    headroomVerifiedLossless = headroomEnabled || headroomVerifiedLossless;
-    if (headroomEnabled) headroomUrl = managedSaver.url;
+    headroomEnabled = Boolean(managedSaver?.steps.length);
+    headroomVerifiedLossless = studioSaverManaged || headroomEnabled || headroomVerifiedLossless;
   }
   // Verified mode must not inherit a lossy transform before or after verification.
   if (headroomVerifiedLossless) {
@@ -181,7 +179,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // untouched (and a retry never re-compresses an already-compressed body).
   const managedCursorRtk = provider === "cursor" && managedSaver?.mode === "rtk" && tokenSaverEnabled;
   if (managedCursorRtk) {
-    await compressWithHeadroom(body, { enabled: true, url: headroomUrl, model: upstreamModel, format: sourceFormat,
+    await compressWithHeadroom(body, { enabled: true, url: managedSaver.steps[0].url, model: upstreamModel, format: sourceFormat,
       verified: true, method: "rtk", timeoutMs: headroomTimeoutMs });
   }
   const preTranslateRtk = provider === "cursor"
@@ -344,7 +342,12 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Headroom: optional external proxy compression; fail open if proxy is absent.
   const headroomDiagnostics = {};
-  const headroomStats = await compressWithHeadroom(translatedBody, { enabled: tokenSaverEnabled && headroomEnabled && !managedCursorRtk, method: managedSaver?.mode, url: headroomUrl, model: upstreamModel, format: finalFormat, compressUserMessages: headroomCompressUserMessages, verified: headroomVerifiedLossless, timeoutMs: headroomTimeoutMs, diagnostics: headroomDiagnostics });
+  const headroomOptions = { enabled: tokenSaverEnabled && headroomEnabled && !managedCursorRtk, url: headroomUrl,
+    model: upstreamModel, format: finalFormat, compressUserMessages: headroomCompressUserMessages,
+    verified: headroomVerifiedLossless, timeoutMs: headroomTimeoutMs, diagnostics: headroomDiagnostics };
+  const headroomStats = managedSaver
+    ? await applyStudioSaverSteps(translatedBody, managedSaver.steps, headroomOptions)
+    : await compressWithHeadroom(translatedBody, headroomOptions);
   const headroomLine = formatHeadroomLog(headroomStats);
   const headroomSizeLine = formatHeadroomSizeLog(headroomDiagnostics);
   if (headroomLine) {
@@ -366,7 +369,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   if (tokenSaverEnabled && managedSaver?.prompt) {
     injectSystemPrompt(translatedBody, finalFormat, managedSaver.prompt);
-    xf.push(managedSaver.mode.toUpperCase() + ":" + managedSaver.level);
+    xf.push(managedSaver.mode === "fixed" ? "FIXED-PROMPT" : managedSaver.mode.toUpperCase() + ":" + managedSaver.level);
   }
   // Caveman: inject terse-style system prompt
   if (tokenSaverEnabled && cavemanEnabled && cavemanLevel) {
@@ -612,7 +615,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     if (managedStudio && result?.response?.headers) {
       result.response.headers.set("x-9router-token-saver", managedSaver?.mode || "off");
       if (managedSaver) result.response.headers.set("x-9router-saver-release", managedSaver.id);
-      if (headroomStats) result.response.headers.set("x-9router-verified-tokens-saved", String(headroomStats.tokens_saved || 0));
+      if (headroomStats) {
+        result.response.headers.set("x-9router-verified-tokens-saved", String(headroomStats.tokens_saved || 0));
+        if (headroomStats.methods?.length) result.response.headers.set("x-9router-saver-methods", headroomStats.methods.join(","));
+      }
     }
     if (lithosHeaders) {
       for (const [name, value] of Object.entries(lithosHeaders)) {

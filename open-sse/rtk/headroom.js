@@ -198,7 +198,7 @@ function applyToolOutputText(projection, messages, diagnostics) {
       setDiagnostic(diagnostics, "proxy response did not preserve tool-output IDs, order, roles or text");
       return false;
     }
-    if (actual.content.trim() && actual.content.length < projection.targets[i].text.length) {
+    if (actual.content.trim() && Buffer.byteLength(actual.content) < Buffer.byteLength(projection.targets[i].text)) {
       updates.push({ ...projection.targets[i], text: actual.content });
     }
   }
@@ -569,6 +569,31 @@ export async function compressWithHeadroom(body, { enabled, url, model, format, 
     setDiagnostic(diagnostics, `unexpected error: ${error?.message || String(error)}`);
     return null;
   }
+}
+
+// Run the installed steps in the same order for every compatible request.
+// Each worker verifies its own output. The router never compares candidates.
+export async function applyStudioSaverSteps(body, steps, options) {
+  if (!options.enabled || !steps.length) return null;
+  const diagnostics = options.diagnostics || {};
+  const total = { tokens_before: 0, tokens_after: 0, tokens_saved: 0, methods: [] };
+  diagnostics.before = captureSizeSnapshot(body);
+  let verified = false;
+  for (const { method, url } of steps) {
+    const detail = {};
+    const stats = await compressWithHeadroom(body, { ...options, verified: true, method, url, diagnostics: detail });
+    if (!stats) {
+      if (detail.reason) setDiagnostic(diagnostics, detail.reason);
+      continue;
+    }
+    verified = true;
+    total.tokens_before += stats.tokens_before || 0;
+    total.tokens_after += stats.tokens_after || 0;
+    total.tokens_saved += stats.tokens_saved || 0;
+    if (stats.tokens_saved > 0 && detail.after.messageBytes < detail.before.messageBytes) total.methods.push(method);
+  }
+  diagnostics.after = captureSizeSnapshot(body);
+  return verified ? total : null;
 }
 
 export function formatHeadroomLog(stats) {

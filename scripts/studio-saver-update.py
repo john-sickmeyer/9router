@@ -155,23 +155,39 @@ def caveman_engine(candidate, rel):
     atomic_json(candidate / "caveman-engine.json", {"release":tag,"sha256":digests[name]})
 
 
+def ponytail_prompts(rel):
+    # Use the release's own level renderer without starting any client hooks.
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        for name in ("skills/ponytail/SKILL.md", "hooks/ponytail-config.js", "hooks/ponytail-instructions.js"):
+            dest = root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(source_file("ponytail", rel, name))
+        script = """const levels = ['lite', 'full', 'ultra'];
+const {getPonytailInstructions} = require('./hooks/ponytail-instructions.js');
+process.stdout.write(JSON.stringify(Object.fromEntries(levels.map(level => [level, getPonytailInstructions(level)]))));"""
+        rendered = subprocess.run(["node", "--permission", "--allow-fs-read="+str(root), "--no-addons", "-e", script],
+                                  cwd=root, env={"PATH":os.environ.get("PATH", os.defpath)}, check=True,
+                                  capture_output=True, text=True, timeout=10)
+        levels = json.loads(rendered.stdout)
+        if set(levels) != {"lite", "full", "ultra"} or len(set(levels.values())) != 3:
+            raise ValueError("Ponytail release did not produce three distinct instruction sets")
+        for level, prompt in levels.items():
+            if not isinstance(prompt, str) or not 100 <= len(prompt) <= 65536 or level not in prompt[:150].lower():
+                raise ValueError("Ponytail release did not render its selected level")
+        return levels
+
+
 def install_files(candidate, releases):
     caveman_engine(candidate, releases["caveman"])
-    prompts = {}
-    for tool in ("ponytail", "caveman"):
-        rel = releases[tool]
-        canonical = skill(tool, rel, tool)
-        (candidate / (tool + "-LICENSE")).write_text(source_file(tool, rel, "LICENSE"))
-        prompts[tool] = {"full": canonical}
-        if tool == "ponytail":
-            for level in ("lite", "ultra"):
-                prompts[tool][level] = canonical + "\n\nSelected Ponytail level: " + level + "."
-        else:
-            prompts[tool]["lite"] = canonical + "\n\nUse complete sentences."
-            prompts[tool]["ultra"] = skill(tool, rel, "ultracave")
-            wenyan = skill(tool, rel, "megacave")
-            for level in ("wenyan-lite", "wenyan", "wenyan-ultra"):
-                prompts[tool][level] = wenyan
+    caveman = skill("caveman", releases["caveman"], "caveman")
+    wenyan = skill("caveman", releases["caveman"], "megacave")
+    prompts = {"ponytail": ponytail_prompts(releases["ponytail"]),
+               "caveman": {"full": caveman, "lite": caveman + "\n\nUse complete sentences.",
+                           "ultra": skill("caveman", releases["caveman"], "ultracave"),
+                           **{level: wenyan for level in ("wenyan-lite", "wenyan", "wenyan-ultra")}}}
+    for tool in ("caveman", "ponytail"):
+        (candidate / (tool+"-LICENSE")).write_text(source_file(tool, releases[tool], "LICENSE"))
     atomic_json(candidate / "prompts.json", prompts)
     target = "aarch64" if platform.machine() == "arm64" else "x86_64"
     archive = release_file(releases["rtk"], "rtk-oss-" + target + "-apple-darwin.tar.gz")
@@ -188,7 +204,7 @@ def install_files(candidate, releases):
 
 def fingerprint(releases):
     paths = ["scripts/studio-headroom.py", "scripts/studio-saver-update.py", "scripts/studio_saver_quality.py",
-             "scripts/studio_saver_service.py", "scripts/studio_saver_cases.py", "open-sse/rtk/headroom.js", "open-sse/rtk/systemInject.js",
+             "scripts/studio_saver_service.py", "scripts/studio_saver_cases.py", "scripts/studio_saver_benchmarks.py", "scripts/studio_saver_independent_cases.json", "open-sse/rtk/headroom.js", "open-sse/rtk/systemInject.js",
              "open-sse/rtk/studioSavers.js", "open-sse/handlers/chatCore.js", "tests/python/test_headroom_lossless.py",
              "tests/unit/studio-saver-policy.test.js", "tests/unit/studio-headroom-lossless.test.js",
              "tests/python/test_studio_saver_quality.py", "tests/python/test_studio_saver_update.py", "tests/unit/studio-fable-replay.test.js"]

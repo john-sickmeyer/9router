@@ -525,15 +525,25 @@ export default function TokenSaverClient() {
               {Object.entries(releaseStatus.versions).map(([tool, version]) => tool + " " + version).join(" · ")}
             </p>
             <p className="text-sm text-text-muted">
-              New chats use the general profile. Start a chat with /saver and a profile name to select its tested setting.
-              Existing chats keep their initial release and profile.
+              One fixed setting per tool applies across new and existing chats on tested model routes.
+              A newly qualified release can update these settings for everyone.
             </p>
-            <p className="text-sm text-text-muted">
-              {Object.entries(releaseStatus.profiles).map(([domain, mode]) => domain + " → " + mode + (["caveman","ponytail"].includes(mode) ? " " + (releaseStatus.levels?.[domain] || "full") : "")).join(" · ")}
-            </p>
+            {releaseStatus.fixedSettings ? (
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+                <dt className="font-medium">Headroom</dt>
+                <dd>{releaseStatus.fixedSettings.tools.headroom.mode === "off" ? "Off" : "Verified tables · " + releaseStatus.fixedSettings.tools.headroom.codec}</dd>
+                <dt className="font-medium">RTK</dt>
+                <dd>{releaseStatus.fixedSettings.tools.rtk.mode === "off" ? "Off" : "Verified search results"}</dd>
+                <dt className="font-medium">Caveman</dt>
+                <dd>Table encoding {releaseStatus.fixedSettings.tools.caveman.tables === "off" ? "off" : "on (verified TOON)"} · Writing style {releaseStatus.fixedSettings.tools.caveman.writing}</dd>
+                <dt className="font-medium">Ponytail</dt>
+                <dd>Coding instructions {releaseStatus.fixedSettings.tools.ponytail.coding}</dd>
+              </dl>
+            ) : <p className="text-sm text-warning">Awaiting a qualified fixed configuration.</p>}
             {releaseStatus.update?.error && <p className="text-sm text-warning">{releaseStatus.update.error}</p>}
           </div>
         )}
+        {!releasePolicy && <>
         <div className="flex items-center justify-between py-4 border-b border-border gap-4">
           <div className="min-w-0 flex-1">
             <p className="font-medium">Verified lossless mode</p>
@@ -808,6 +818,7 @@ export default function TokenSaverClient() {
             />
           </div>
         </div>
+        </>}
         <div className="flex items-center justify-between pt-4 mt-4 border-t border-border gap-4 flex-wrap">
           <div className="min-w-0 flex-1">
             <p className="font-medium">Custom system prompt</p>
@@ -817,12 +828,12 @@ export default function TokenSaverClient() {
             </p>
           </div>
           <Toggle
-            checked={customPromptEnabled && !verifiedLossless}
-              disabled={verifiedLossless}
+            checked={customPromptEnabled && !verifiedLossless && !releasePolicy}
+            disabled={verifiedLossless || releasePolicy}
             onChange={() => handleCustomPromptEnabled(!customPromptEnabled)}
           />
         </div>
-        {customPromptEnabled && (
+        {customPromptEnabled && !releasePolicy && (
           <div className="pt-3">
             <textarea
               id="custom-prompt"
@@ -904,9 +915,8 @@ export default function TokenSaverClient() {
             </p>
           </div>
           <Toggle
-            checked={pxpipeEnabled && !verifiedLossless}
-              disabled={verifiedLossless}
-            disabled={!pxpipeStatus.installed}
+            checked={pxpipeEnabled && !verifiedLossless && !releasePolicy}
+            disabled={releasePolicy || verifiedLossless || !pxpipeStatus.installed}
             onChange={() => handlePxpipeEnabled(!pxpipeEnabled)}
           />
         </div>

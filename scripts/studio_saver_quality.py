@@ -21,6 +21,7 @@ from urllib.request import urlopen
 import uuid
 
 from studio_saver_cases import contract_cases
+import studio_saver_benchmarks as benchmarks
 
 REPO = Path(__file__).resolve().parents[1]
 MODELS = ("gpt-6.2-sol", "gpt-6.2-astra")
@@ -236,7 +237,8 @@ def message(role,text):
 def query_once(key,session,body,model,effort):
     data={**body,"model":model+"@ultrafast","service_tier":"ultrafast","reasoning":{"effort":effort},
           "prompt_cache_key":session,"stream":True,"store":False,"max_output_tokens":1150 if effort=="low" else 7000}
-    conn=http.client.HTTPConnection("127.0.0.1",20128,timeout=75)
+    started=time.monotonic()
+    conn=http.client.HTTPConnection("127.0.0.1",20128,timeout=90)
     try:
         conn.request("POST","/v1/responses",json.dumps(data).encode(),{"Content-Type":"application/json",
           "Authorization":"Bearer "+key,"session_id":session,"x-9router-token-saver":"off","User-Agent":"Studio-Saver-Qualification/1"})
@@ -254,7 +256,7 @@ def query_once(key,session,body,model,effort):
                 r=event["response"];usage=r.get("usage") or {}
                 if r.get("model")!=model or r.get("status")!="completed" or not isinstance(usage.get("input_tokens"),int):break
                 return "".join(parts),{"request":response.getheader("x-9router-request-id"),
-                      "provider":response.getheader("x-9router-serving-provider"),"effort":effort,"tier":"ultrafast","input":usage["input_tokens"],
+                      "seconds":round(time.monotonic()-started,3), "provider":response.getheader("x-9router-serving-provider"),"effort":effort,"tier":"ultrafast","input":usage["input_tokens"],
                       "cached":(usage.get("input_tokens_details") or {}).get("cached_tokens",0),"output":usage["output_tokens"]}
         raise RuntimeError("Model calibration incomplete")
     finally:conn.close()
@@ -270,24 +272,47 @@ def query(key,session,body,model,effort):
             time.sleep(2*(attempt+1))
 
 
-def measure(bundle,worker,key,profile,mode,variant,level,model):
+def table_method(tools):
+    if tools["headroom"]["mode"] != "off": return "headroom"
+    if tools["caveman"]["tables"] != "off": return "caveman-data"
+    return None
+
+
+def configuration(tools):
+    data = [method for method in (table_method(tools), "rtk" if tools["rtk"]["mode"] != "off" else None) if method]
+    writing = [(tool, level) for tool, level in (("ponytail", tools["ponytail"]["coding"]), ("caveman", tools["caveman"]["writing"])) if level != "off"]
+    return data, writing
+
+
+def prepare(bundle, worker, data_methods, writing, profile, variant):
     data,question,expected=tasks(variant)[profile]
     system="Follow the requested format exactly. Use the provided source as evidence."
-    if mode in ("ponytail","caveman"):
-        system+="\n\n"+json.loads((bundle/"prompts.json").read_text())[mode][level]
-    inputs=[]
-    tools=[]
+    prompts=json.loads((bundle/"prompts.json").read_text())
+    for tool, level in writing:
+        system+="\n\n"+prompts[tool][level]
+    inputs, tools=[], []
     if data is not None:
-        transform={"headroom":worker.verified_text,"rtk":worker.verified_search,"caveman-data":worker.verified_caveman}.get(mode)
-        content=transform(data) if transform else data
+        for method in data_methods:
+            data={"headroom":worker.verified_text,"rtk":worker.verified_search,"caveman-data":worker.verified_caveman}[method](data)
         inputs=[message("user","Read the supplied tool output."),{"type":"function_call","call_id":"call_fixture","name":"read_fixture","arguments":"{}"},
-                {"type":"function_call_output","call_id":"call_fixture","output":content}]
+                {"type":"function_call_output","call_id":"call_fixture","output":data}]
         tools=[{"type":"function","name":"read_fixture","description":"Read synthetic test records.","parameters":{"type":"object","properties":{},"additionalProperties":False}}]
     inputs.append(message("user",question))
-    session=str(uuid.uuid4());body={"instructions":system,"input":inputs,"tools":tools}
+    return {"instructions":system,"input":inputs,"tools":tools}, expected
+
+
+def measure(bundle,worker,key,profile,mode,variant,level,model,fixed=None,seen=None):
+    data_methods,writing=configuration(fixed) if fixed else ([mode] if mode in ("headroom","rtk","caveman-data") else [],
+                                                             [(mode,level)] if mode in ("ponytail","caveman") else [])
+    body,expected=prepare(bundle,worker,data_methods,writing,profile,variant)
+    digest=hashlib.sha256(json.dumps(body,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    if seen and (profile,variant,model,digest) in seen:
+        return {**seen[profile,variant,model,digest],"mode":mode,"level":level,"identicalRequestReused":True}
+    inputs=body["input"]
+    session=str(uuid.uuid4())
     effort=("low","xhigh","max")[variant]
     raw,stats=query(key,session,body,model,effort)
-    stats.update(profile=profile,mode=mode,level=level,model=model,variant=variant,correct=grade(profile,raw,expected))
+    stats.update(profile=profile,mode=mode,level=level,model=model,variant=variant,inputSha256=digest,correct=grade(profile,raw,expected))
     if not stats["correct"]:stats["observedAnswer"]=raw[:4000]
     if profile=="finance":
         follow="Return only the invoice IDs joined by commas in order, preserving duplicates. No quotes, spaces or other characters."
@@ -363,6 +388,121 @@ def decide(records):
     return {"profiles":profiles,"levels":levels,"allowed":allowed,"safe":safe,"transports":transports,"controls":controls,"summary":summary}
 
 
+def fixed_tools(quality, codec, public):
+    # These decisions are made once at release qualification. There is one
+    # table codec for the whole installation, including data spanning subjects.
+    summaries=quality["summary"]
+    options=[]
+    for method in ("headroom","caveman-data"):
+        if method+":full" not in quality["safe"]["general"]:
+            continue
+        domain_totals=[]
+        for domain in ("finance","pricing","legal"):
+            trials=summaries[domain]["configurations"]
+            for model in MODELS:
+                original=trials["off:full"]["byModel"][model]
+                trial=trials[method+":full"]["byModel"][model]
+                domain_totals.append((trial["input"]+trial["output"], original["input"]+original["output"]))
+        if all(used<original for used,original in domain_totals):
+            options.append((sum(used for used,_ in domain_totals),method))
+    table=min(options)[1] if options else "off"
+    writing=quality["levels"]["handoff"] if quality["profiles"]["handoff"]=="caveman" else "off"
+    if writing!="off":
+        # A plain brevity instruction is the public Caveman comparison arm.
+        for model in MODELS:
+            rows=[r for r in public if r["tool"]=="caveman" and r["model"]==model]
+            trial=[r for r in rows if r["level"]==writing]
+            terse=[r for r in rows if r["level"]=="terse"]
+            if not trial or len(terse)!=len(trial) or not all(r["passed"] for r in trial) or sum(r["input"]+r["output"] for r in trial)>=sum(r["input"]+r["output"] for r in terse):
+                writing="off"
+                break
+    ponytail=benchmarks.coding_level(public,MODELS)
+    if "ponytail:"+ponytail not in quality["safe"]["development"]: ponytail="off"
+    return {"headroom":{"mode":"verified-tables" if table=="headroom" else "off","codec":codec},
+            "caveman":{"tables":"verified-toon" if table=="caveman-data" else "off","writing":writing},
+            "rtk":{"mode":"verified-search" if quality["profiles"]["search"]=="rtk" else "off"},
+            "ponytail":{"coding":ponytail}}
+
+
+def mixed(bundle, worker, key, tools, variant, model):
+    methods, writing=configuration(tools)
+    def source(value):
+        for method in methods:
+            value={"headroom":worker.verified_text,"rtk":worker.verified_search,"caveman-data":worker.verified_caveman}[method](value)
+        return value
+    first,expected=prepare(bundle,worker,methods,writing,"finance",variant)
+    session=str(uuid.uuid4())
+    effort=("low","xhigh","max")[variant]
+    answer,stats=query(key,session,first,model,effort)
+    facts=tasks(variant)
+    history=first["input"]+[message("assistant",answer)]
+    for domain in ("legal","search"):
+        raw=facts[domain][0]
+        history += [{"type":"function_call","call_id":"call_"+domain,"name":"read_fixture","arguments":"{}"},
+                    {"type":"function_call_output","call_id":"call_"+domain,"output":source(raw)}]
+    question="Return a JSON object with keys legal and search, each containing the answer described here. Legal: "+facts["legal"][1]+" Search: "+facts["search"][1]
+    next_answer,replay=query(key,session,{**first,"input":history+[message("user",question)]},model,effort)
+    replay["correct"]=grade("mixed",next_answer,{"legal":facts["legal"][2],"search":facts["search"][2]})
+    if not replay["correct"]: replay["observedAnswer"]=next_answer[:2400]
+    stats.update(profile="mixed",mode="fixed",model=model,variant=variant,replay=replay,
+                 correct=grade("finance",answer,expected) and replay["correct"])
+    return stats
+
+
+def qualify_fixed(bundle,worker,key,quality,individual,public,codec):
+    tools=fixed_tools(quality,codec,public)
+    seen={(r["profile"],r["variant"],r["model"],r["inputSha256"]):r for r in individual}
+    jobs=[(d,i,m) for i in range(3) for d in CONFIGURATIONS for m in MODELS]
+    def evaluate(settings):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda job:measure(bundle,worker,key,job[0],"fixed",job[1],"full",job[2],settings,seen),jobs))
+            results+=list(pool.map(lambda job:mixed(bundle,worker,key,settings,*job),itertools.product(range(3),MODELS)))
+        return results
+    def independent(settings):
+        prompts=json.loads((bundle/"prompts.json").read_text())
+        def render(config,raw):
+            system="Answer from the supplied evidence. Follow the requested format exactly."
+            if config is not None:
+                methods,writing=configuration(config)
+                for method in methods:
+                    raw={"headroom":worker.verified_text,"rtk":worker.verified_search,"caveman-data":worker.verified_caveman}[method](raw)
+                for mode,level in writing: system+="\n\n"+prompts[mode][level]
+            return system,raw
+        def ask(system,context,data,question,model):
+            items=[message("user",context or "Read the provided source."),{"type":"function_call","call_id":"read","name":"read_fixture","arguments":"{}"},
+                   {"type":"function_call_output","call_id":"read","output":data},message("user",question)]
+            return query(key,str(uuid.uuid4()),{"instructions":system,"input":items,"tools":[{"type":"function","name":"read_fixture","description":"Read the published evidence.","parameters":{"type":"object","properties":{}}}]},model,"xhigh")
+        return benchmarks.independent(REPO/"scripts/studio_saver_independent_cases.json",settings,render,ask,MODELS)
+    def regressions(result):
+        base={(r["model"],r["case"]):r["passed"] for r in result["runs"] if r["arm"]=="off"}
+        return [(r["model"],r["case"]) for r in result["runs"] if r["arm"]=="fixed" and not r["passed"] and base[r["model"],r["case"]]]
+    trials=evaluate(tools)
+    expert=independent(tools)
+    if (regressions(expert) or not all(r["correct"] for r in trials)) and (tools["ponytail"]["coding"]!="off" or tools["caveman"]["writing"]!="off"):
+        rejected={"tools":json.loads(json.dumps(tools)),"failed":[[r["profile"],r["model"],r["variant"]] for r in trials if not r["correct"]]}
+        quality["rejectedFixedPromptTrial"]=rejected
+        tools["ponytail"]["coding"]="off"
+        tools["caveman"]["writing"]="off"
+        trials=evaluate(tools)
+        expert=independent(tools)
+    quality["independentBenchmarks"]=expert
+    if regressions(expert): raise RuntimeError("Fixed settings regressed against public expert answers: "+str(regressions(expert)))
+    failures=[(r["profile"],r["model"],r["variant"]) for r in trials if not r["correct"]]
+    if failures: raise RuntimeError("Cross-domain fixed configuration failed: "+str(failures))
+    routes={}
+    for model in MODELS:
+        groups=[]
+        for domain in [*CONFIGURATIONS,"mixed"]:
+            groups.append({"/".join((r["provider"],r["tier"],r["effort"])) for r in trials
+                           if r["model"]==model and r["profile"]==domain and r.get("provider") in ("codex","openai")
+                           and r.get("replay",{}).get("provider",r["provider"])==r["provider"]})
+        routes[model]=sorted(set.intersection(*groups))
+        if not routes[model]: raise RuntimeError("No common tested transport for "+model)
+    quality["fixedSettings"]={"version":1,"tools":tools,"routes":routes,"passed":len(trials),
+                              "identicalProviderRequestsReused":sum(bool(r.get("identicalRequestReused")) for r in trials)}
+    quality["fixedTrials"]=trials
+
+
 def select_codec(worker):
     fixtures=[tasks(0)[n][0] for n in ("finance","pricing","legal")]
     receipts={}
@@ -390,6 +530,9 @@ def main():
         manifest=json.loads((bundle/"manifest.json").read_text())
         if health["version"]!=manifest["versions"]["headroom"].lstrip("v"):raise ValueError("Candidate worker version mismatch")
         invariants=structural(bundle,worker,url)
+        sources=benchmarks.materialize(bundle)
+        public_dir=bundle/"public-benchmarks"
+        public_structural=benchmarks.structural(public_dir,worker)
         with sqlite3.connect((DATA/"db/data.sqlite").as_uri()+"?mode=ro",uri=True) as db:
             row=db.execute("select key from apiKeys where name=? and isActive=1 and accessRestricted=0",("Default Key",)).fetchone()
         if not row:raise RuntimeError("Router calibration credential unavailable")
@@ -402,9 +545,14 @@ def main():
         with ThreadPoolExecutor(max_workers=2) as pool:
             results=list(pool.map(lambda args:measure(bundle,worker,row[0],*args),queue))
         quality=decide(results)
+        def ask(system,question,model):
+            return query(row[0],str(uuid.uuid4()),{"instructions":system,"input":[message("user",question)]},model,"xhigh")
+        public=benchmarks.models(public_dir,json.loads((bundle/"prompts.json").read_text()),MODELS,ask)
+        quality["publicBenchmarks"]={"sources":sources,"structural":public_structural,"modelTrials":public}
+        qualify_fixed(bundle,worker,row[0],quality,results,public,codec)
         quality.update(models=list(MODELS),headroomCodec=codec,codecTrialSavings=codec_trials,structural=invariants,measurements=results,testedAt=time.time())
         (bundle/"quality.json").write_text(json.dumps(quality,indent=2)+"\n")
-        print(json.dumps(quality["profiles"]),flush=True)
+        print(json.dumps(quality["fixedSettings"]),flush=True)
     finally:
         proc.terminate();proc.wait(timeout=10)
 
