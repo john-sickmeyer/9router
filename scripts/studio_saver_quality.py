@@ -227,15 +227,17 @@ def message(role,text):
     return {"type":"message","role":role,"content":[{"type":"output_text" if role=="assistant" else "input_text","text":text}]}
 
 
-def query_once(key,session,body,model):
-    data={**body,"model":model+"@ultrafast","service_tier":"ultrafast","reasoning":{"effort":"low"},
-          "prompt_cache_key":session,"stream":True,"store":False,"max_output_tokens":1150}
+def query_once(key,session,body,model,effort):
+    data={**body,"model":model+"@ultrafast","service_tier":"ultrafast","reasoning":{"effort":effort},
+          "prompt_cache_key":session,"stream":True,"store":False,"max_output_tokens":1150 if effort=="low" else 7000}
     conn=http.client.HTTPConnection("127.0.0.1",20128,timeout=75)
     try:
         conn.request("POST","/v1/responses",json.dumps(data).encode(),{"Content-Type":"application/json",
           "Authorization":"Bearer "+key,"session_id":session,"x-9router-token-saver":"off","User-Agent":"Studio-Saver-Qualification/1"})
         response=conn.getresponse()
         if response.status!=200:raise RuntimeError("Model calibration HTTP "+str(response.status))
+        if response.getheader("x-9router-requested-effort")!=effort or response.getheader("x-9router-requested-speed")!="ultrafast":
+            raise RuntimeError("Gateway reasoning or tier disagrees with calibration request")
         parts=[]
         for line in response:
             if not line.startswith(b"data:"):continue
@@ -246,16 +248,16 @@ def query_once(key,session,body,model):
                 r=event["response"];usage=r.get("usage") or {}
                 if r.get("model")!=model or r.get("status")!="completed" or not isinstance(usage.get("input_tokens"),int):break
                 return "".join(parts),{"request":response.getheader("x-9router-request-id"),
-                      "provider":response.getheader("x-9router-serving-provider"),"input":usage["input_tokens"],
+                      "provider":response.getheader("x-9router-serving-provider"),"effort":effort,"tier":"ultrafast","input":usage["input_tokens"],
                       "cached":(usage.get("input_tokens_details") or {}).get("cached_tokens",0),"output":usage["output_tokens"]}
         raise RuntimeError("Model calibration incomplete")
     finally:conn.close()
 
 
-def query(key,session,body,model):
+def query(key,session,body,model,effort):
     for attempt in range(3):
         try:
-            return query_once(key,session,body,model)
+            return query_once(key,session,body,model,effort)
         except (OSError,http.client.HTTPException,RuntimeError) as error:
             recoverable=isinstance(error,(OSError,http.client.HTTPException)) or re.search(r"HTTP (429|500|502|503|504)|calibration incomplete",str(error))
             if not recoverable or attempt==2:raise
@@ -277,12 +279,13 @@ def measure(bundle,worker,key,profile,mode,variant,level,model):
         tools=[{"type":"function","name":"read_fixture","description":"Read synthetic test records.","parameters":{"type":"object","properties":{},"additionalProperties":False}}]
     inputs.append(message("user",question))
     session=str(uuid.uuid4());body={"instructions":system,"input":inputs,"tools":tools}
-    raw,stats=query(key,session,body,model)
+    effort=("low","xhigh","max")[variant]
+    raw,stats=query(key,session,body,model,effort)
     stats.update(profile=profile,mode=mode,level=level,model=model,variant=variant,correct=grade(profile,raw,expected))
     if not stats["correct"]:stats["observedAnswer"]=raw[:4000]
     if profile=="finance":
         follow="Return only the invoice IDs joined by commas in order, preserving duplicates. No quotes, spaces or other characters."
-        replay_text,replay=query(key,session,{**body,"input":inputs+[message("assistant",raw),message("user",follow)]},model)
+        replay_text,replay=query(key,session,{**body,"input":inputs+[message("assistant",raw),message("user",follow)]},model,effort)
         replay["correct"]=replay_text.strip()==",".join(expected["invoice_ids"])
         if not replay["correct"]:replay["observedAnswer"]=replay_text[:600]
         stats["replay"]=replay;stats["correct"] = stats["correct"] and replay["correct"]
@@ -294,6 +297,7 @@ def decide(records):
     qualified_by_domain={}
     safe={}
     transports={}
+    controls={}
     def tokens(row, field):
         return row[field] + (row.get("replay") or {}).get(field, 0)
     def readings(rows):
@@ -312,6 +316,7 @@ def decide(records):
         control=stats["off","full"];eligible=[]
         safe[domain]=[]
         transports[domain]={}
+        controls[domain]={}
         for (mode,level),test in stats.items():
             if mode=="off" or any(r["runs"]<3 or r["passes"]!=r["runs"] for r in test["byModel"].values()):continue
             transport_by_model={}
@@ -324,6 +329,8 @@ def decide(records):
                 transport_by_model[model]=sorted(p for p,n in counts.items() if n>=3)
             if any(not providers for providers in transport_by_model.values()):
                 continue
+            controls[domain][mode+":"+level]={model:sorted({"/".join((r["provider"],r["tier"],r["effort"])) for r in grouped[(mode,level)]
+                if r["model"]==model and r["provider"] in transport_by_model[model]}) for model in MODELS}
             transports[domain][mode+":"+level]=transport_by_model
             safe[domain].append(mode+":"+level)
             if level not in allowed.setdefault(mode,[]):allowed[mode].append(level)
@@ -343,9 +350,11 @@ def decide(records):
     levels["general"]="full"
     safe["general"]=sorted(set.intersection(*(set(safe[d]) for d in ("finance","pricing","legal"))))
     transports["general"]={}
+    controls["general"]={}
     for option in safe["general"]:
+        controls["general"][option]={model:sorted(set.intersection(*(set(controls[d][option][model]) for d in ("finance","pricing","legal")))) for model in MODELS}
         transports["general"][option]={model: sorted(set.intersection(*(set(transports[d][option][model]) for d in ("finance","pricing","legal")))) for model in MODELS}
-    return {"profiles":profiles,"levels":levels,"allowed":allowed,"safe":safe,"transports":transports,"summary":summary}
+    return {"profiles":profiles,"levels":levels,"allowed":allowed,"safe":safe,"transports":transports,"controls":controls,"summary":summary}
 
 
 def select_codec(worker):

@@ -64,7 +64,7 @@ function selection(quality, requestedProfile, settings) {
   return permitted(requested, level) ? [requested, level] : ["off", "full"];
 }
 
-export function selectStudioSaver({ body, headers = {}, apiKey, model, provider, settings, root = studioSaverRoot() }) {
+export function selectStudioSaver({ body, headers = {}, apiKey, model, provider, tier, effort, settings, root = studioSaverRoot() }) {
   try {
     if (headers["x-9router-token-saver"]?.toLowerCase() === "off") return null;
     if (!settings.managed && !(settings.headroom || settings.rtk || settings.caveman || settings.ponytail)) return null;
@@ -72,6 +72,8 @@ export function selectStudioSaver({ body, headers = {}, apiKey, model, provider,
     const domain = String(headers["x-9router-token-saver-profile"] || command || "general").toLowerCase();
     const session = extractClientSessionId(headers, body, "openai-platform", false);
     const profile = domain.split(":")[0];
+    const permittedControls = (quality, workload, mode, level) =>
+      quality.controls?.[workload]?.[mode + ":" + level]?.[model]?.includes([provider, tier, effort].join("/"));
     let pin;
     if (session) {
       const key = createHash("sha256").update(JSON.stringify([apiKey || "", session])).digest("hex");
@@ -82,7 +84,8 @@ export function selectStudioSaver({ body, headers = {}, apiKey, model, provider,
         if (error.code !== "ENOENT") throw error;
         const current = bundle(root, active(root));
         const tested = ["codex", "openai"].includes(provider) && current.quality.models?.includes(model);
-        const [mode, level] = resumed || !tested ? ["off", "full"] : selection(current.quality, domain, settings);
+        let [mode, level] = resumed || !tested ? ["off", "full"] : selection(current.quality, domain, settings);
+        if (mode !== "off" && !permittedControls(current.quality, profile, mode, level)) [mode, level] = ["off", "full"];
         try { symlinkSync([current.id, mode, level, profile].join("."), file); } catch (e) { if (e.code !== "EEXIST") throw e; }
         pin = readlinkSync(file);
       }
@@ -96,7 +99,7 @@ export function selectStudioSaver({ body, headers = {}, apiKey, model, provider,
     const pinned = bundle(root, id);
     if (!["codex", "openai"].includes(provider) || !pinned.quality.models?.includes(model)) return null;
     if (!pinned.quality.allowed[mode]?.includes(level)) return null;
-    if (!pinned.quality.transports?.[pinnedProfile]?.[mode + ":" + level]?.[model]?.includes(provider)) return null;
+    if (!permittedControls(pinned.quality, pinnedProfile, mode, level)) return null;
     return { id, mode, level, prompt: pinned.prompts[mode]?.[level],
       url: "http://127.0.0.1:8787/bundles/" + id + (["rtk", "caveman-data"].includes(mode) ? "/" + mode : "") };
   } catch { return null; }

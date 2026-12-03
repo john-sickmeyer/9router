@@ -14,12 +14,12 @@ function release(id, choice = "ponytail") {
   mkdirSync(dest, {recursive:true});
   for (const [file, data] of Object.entries({
     "manifest.json": { versions: { ponytail: "v5.3.3" } },
-    "quality.json": { models: ["gpt-6.2-sol","gpt-6.2-astra"], profiles: { general: "headroom", development: choice, legal: "off" }, allowed: { ponytail: ["full"], headroom: ["full"] }, levels: {development:"full"}, safe: {development:["ponytail:full"],general:["headroom:full"],legal:[]}, transports:{development:{"ponytail:full":{"gpt-6.2-sol":["codex"]}},general:{"headroom:full":{"gpt-6.2-sol":["codex"]}}} },
+    "quality.json": { models: ["gpt-6.2-sol","gpt-6.2-astra"], profiles: { general: "headroom", development: choice, legal: "off" }, allowed: { ponytail: ["full"], headroom: ["full"] }, levels: {development:"full"}, safe: {development:["ponytail:full"],general:["headroom:full"],legal:[]}, controls:{development:{"ponytail:full":{"gpt-6.2-sol":["codex/ultrafast/low"]}},general:{"headroom:full":{"gpt-6.2-sol":["codex/ultrafast/low"]}}} },
     "prompts.json": { ponytail: {full: "Official " + id[0] + "\n\nKeep all callers."} },
   })) writeFileSync(path.join(dest, file), JSON.stringify(data));
 }
 function activate(id) { try { unlinkSync(path.join(root,"current")); } catch {} symlinkSync(path.join("releases", id),path.join(root,"current")); }
-function select(session, body=first, extra={}) { return selectStudioSaver({root, body, headers: {session_id:session,...extra}, apiKey:"fixture",model:"gpt-6.2-sol",provider:"codex", settings:{managed:true}}); }
+function select(session, body=first, extra={}) { return selectStudioSaver({root, body, headers: {session_id:session,...extra}, apiKey:"fixture",model:"gpt-6.2-sol",provider:"codex", tier:"ultrafast", effort:"low", settings:{managed:true}}); }
 beforeEach(() => { root=mkdtempSync(path.join(tmpdir(),"studio-saver-policy-")); release(a);release(b,"off");activate(a); });
 afterEach(() => rmSync(root, {recursive:true,force:true}));
 it("pins both release and mode across continuation, activation, and rollback", () => {
@@ -50,7 +50,10 @@ it("allows only a release-tested level for the stated workload", () => {
   expect(select("untested",{input:"/saver development ponytail ultra"})).toBeNull();
   const disabled=selectStudioSaver({root,body:first,headers:{session_id:"unsupported"},model:"other-model",provider:"codex",settings:{managed:true}});
   expect(disabled).toBeNull();
-  expect(selectStudioSaver({root,body:first,headers:{session_id:"platform"},model:"gpt-6.2-sol",provider:"openai",settings:{managed:true}})).toBeNull();
+  const untested = { root,body:first,headers:{session_id:"fast"},apiKey:"fixture",model:"gpt-6.2-sol",provider:"codex",tier:"fast",effort:"medium",settings:{managed:true} };
+  expect(selectStudioSaver(untested)).toBeNull();
+  expect(select("fast")).toBeNull();
+  expect(selectStudioSaver({root,body:first,headers:{session_id:"platform"},model:"gpt-6.2-sol",provider:"openai",tier:"ultrafast",effort:"low",settings:{managed:true}})).toBeNull();
 });
 
 it.runIf(process.env.HEADROOM_TEST_URL)("verifies new native workers through Responses while preserving raw user data", async () => {

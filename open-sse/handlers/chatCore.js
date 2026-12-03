@@ -156,6 +156,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const compatibleTransforms = !(studioSaverManaged && (customPromptEnabled || pxpipeEnabled));
   const managedSaver = managedStudio && !protectedClaude && compatibleTransforms ? selectStudioSaver({
     body, headers: clientRawRequest?.headers, apiKey, model: upstreamModel, provider,
+    tier: requestControls?.tier || body.service_tier || "default", effort: requestControls?.effort || body.reasoning?.effort || body.reasoning_effort || "default",
     settings: { managed: studioSaverManaged, verified: headroomVerifiedLossless, headroom: headroomEnabled,
       rtk: rtkEnabled, caveman: cavemanEnabled, cavemanLevel, ponytail: ponytailEnabled, ponytailLevel },
   }) : null;
