@@ -519,14 +519,18 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     if (!result.success && requestControls) {
       await recordControl({ requestId: controlRequestId, connectionId: credentials.connectionId, provider, model, state: "failed", status: result.status });
     }
+    if (requestControls?.claudeFastAccount) {
+      result.response.headers.set("x-9router-route-policy", "claude-fast-account");
+      if (!result.success) {
+        result.response.headers.set("x-9router-request-id", controlRequestId);
+        return result.response;
+      }
+      result.response.headers.set("x-9router-serving-provider", "claude");
+    }
 
     if (result.success) {
       turnRoute?.forwardTo(result.response.headers, credentials.connectionId);
       result.response.headers.set("x-9router-request-id", controlRequestId);
-      if (requestControls?.claudeFastAccount) {
-        result.response.headers.set("x-9router-serving-provider", "claude");
-        result.response.headers.set("x-9router-route-policy", "claude-fast-account");
-      }
       if (requestControls) {
         result.response.headers.set("x-9router-requested-speed", requestControls.tier || "default");
         if (requestControls.effort) result.response.headers.set("x-9router-requested-effort", requestControls.effort);
@@ -534,7 +538,6 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       return result.response;
     }
 
-    if (requestControls?.claudeFastAccount) return result.response;
     if (creditAttempt || (provider === "anthropic" && credentials.claudeCreditRevision)) {
       const reason = claudeCreditFailure(result);
       if (creditAttempt) poolOutcome.canFallback = Boolean(reason);

@@ -266,7 +266,9 @@ describe("Studio client-to-provider pipeline", () => {
         }
       }
       fx.sent = []; fx.failFirst = true;
-      expect((await send("claude-fable-5-2@fast")).status).toBe(429);
+      const refused = await send("claude-fable-5-2@fast");
+      expect(refused.status).toBe(429);
+      expect(refused.headers.get("x-9router-request-id")).toBeTruthy();
       expect(fx.sent.map(row => row.account)).toEqual(["fast-owner"]);
       fx.sent = []; fx.failFirst = false; fx.accounts[2].isActive = false;
       expect((await send("claude-fable-5-2@fast")).status).toBe(503);

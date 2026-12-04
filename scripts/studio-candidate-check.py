@@ -116,8 +116,10 @@ def validate(build, revision, log_path):
                     headers={'Authorization': 'Bearer ' + key})
                 checks['claude_fast_blocked'] = code == 400 and b'extra-usage credits' in content
                 with sqlite3.connect(data/'db'/'data.sqlite', timeout=10) as db:
-                    db.execute("""UPDATE settings SET data=json_set(data,'$.studioClaudeFastAccount',json(?))""",
-                               (json.dumps({'connectionId':'disabled-fast-fixture','accountUuid':'no-provider-credential'}),))
+                    db.execute("""INSERT INTO settings(id,data) VALUES(1,json_object('studioClaudeFastAccount',json(?)))
+                        ON CONFLICT(id) DO UPDATE SET data=json_set(settings.data,'$.studioClaudeFastAccount',
+                        json_extract(excluded.data,'$.studioClaudeFastAccount'))""",
+                        (json.dumps({'connectionId':'disabled-fast-fixture','accountUuid':'no-provider-credential'}),))
                     for account, active in [('disabled-fast-fixture', 0), ('ordinary-claude-fixture', 1)]:
                         db.execute("""INSERT INTO providerConnections(id,provider,authType,name,isActive,data,createdAt,updatedAt)
                             VALUES(?,'claude','oauth',?,?,'{}',?,?)""", (account, account, active, stamp, stamp))
