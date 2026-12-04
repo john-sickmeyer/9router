@@ -123,7 +123,9 @@ async function fetchClaudeUsageRaw(accessToken, proxyOptions = null, signal) {
       };
 
       if (hasUtilization(data.five_hour)) {
-        quotas["session (5h)"] = createQuotaObject(data.five_hour);
+        const session = createQuotaObject(data.five_hour);
+        if (data.five_hour.utilization === 0 && data.five_hour.resets_at === null) session.idle = true;
+        quotas["session (5h)"] = session;
       }
 
       if (hasUtilization(data.seven_day)) {

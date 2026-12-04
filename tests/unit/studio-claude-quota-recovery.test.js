@@ -195,6 +195,42 @@ describe("Claude quota reset recovery", () => {
     expect((await db.getProviderConnectionById(c.id)).modelLock___all).toBeNull();
   });
 
+  it("uses confirmed Extra Usage from the designated account for Fable 5.2 only", async () => {
+    const other = await account({ [lock]: null });
+    const pinned = await account({ [lock]: null });
+    await auth.markAccountUnavailable(pinned.id, 429, "Session limit", "claude", null,
+      Date.parse(later), { name: "session (5h)" });
+    await auth.markAccountUnavailable(pinned.id, 429, "Fable limit", "claude", model,
+      Date.parse(future), { name: "weekly fable (7d)" });
+    network.fetch.mockImplementation(async () => Response.json({
+      ...usage(100, 20, 100), extra_usage: { is_enabled: true, monthly_limit: 1000, used_credits: 100 },
+    }));
+
+    const options = { claudeFableConnectionId: pinned.id };
+    const selected = await auth.getProviderCredentials("claude", null, model, options);
+    expect(selected).toMatchObject({ connectionId: pinned.id, claudeFableExtraUsage: true });
+    await auth.clearAccountError(pinned.id, selected, model);
+    expect((await db.getProviderConnectionById(pinned.id)).modelLock___all).toBe(later);
+    expect((await auth.getProviderCredentials("claude", null, "claude-opus-5-5", options)).connectionId).toBe(other.id);
+    expect((await auth.getProviderCredentials("claude", null, "claude-fable-5-1", options)).connectionId).toBe(other.id);
+  });
+
+  it.each([
+    [429, { name: "weekly fable (7d)" }, { is_enabled: true, monthly_limit: 1000, used_credits: 1000 }],
+    [429, { name: "weekly fable (7d)" }, { is_enabled: false, monthly_limit: 1000, used_credits: 0 }],
+    [429, null, { is_enabled: true, monthly_limit: 1000, used_credits: 100 }],
+    [403, null, { is_enabled: true, monthly_limit: 1000, used_credits: 100 }],
+  ])("keeps the designated account unavailable when provider evidence is %j / %j / %j", async (status, quota, extraUsage) => {
+    await account({ [lock]: null });
+    const pinned = await account({ [lock]: null });
+    await auth.markAccountUnavailable(pinned.id, status, "Blocked", "claude", model, Date.parse(future), quota);
+    network.fetch.mockImplementation(async () => Response.json({ ...usage(100), extra_usage: extraUsage }));
+
+    const selected = await auth.getProviderCredentials("claude", null, model, { claudeFableConnectionId: pinned.id });
+    expect(selected.allRateLimited).toBe(true);
+    expect((await db.getProviderConnectionById(pinned.id))[lock]).toBe(future);
+  });
+
   it("bounds stalled usage reads and leaves the account locked", async () => {
     const c = await account();
     network.fetch.mockImplementation(async () => new Promise(() => {}));

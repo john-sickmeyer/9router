@@ -1,9 +1,15 @@
 import { getClaudeUsage } from "open-sse/services/usage/claude.js";
 import { QUOTA_LOOKUP_TIMEOUT_MS } from "open-sse/config/errorConfig.js";
 
-export function getClaudeQuotaBlock(usage, model = null, now = Date.now()) {
+export function hasClaudeExtraUsage(usage) {
   const extra = usage?.extraUsage;
-  if (extra?.is_enabled && (extra.monthly_limit == null || Number(extra.used_credits) < Number(extra.monthly_limit))) return null;
+  return extra?.is_enabled === true && (extra.monthly_limit === null ||
+    (Number.isFinite(extra.monthly_limit) && Number.isFinite(extra.used_credits) &&
+      extra.used_credits >= 0 && extra.used_credits < extra.monthly_limit));
+}
+
+export function getClaudeQuotaBlock(usage, model = null, now = Date.now()) {
+  if (hasClaudeExtraUsage(usage)) return null;
   const exhausted = Object.entries(usage?.quotas || {}).flatMap(([name, quota]) => {
     const reset = Date.parse(quota.resetAt);
     if (!(quota.remainingPercentage <= 0) || !Number.isFinite(reset) || reset <= now) return [];

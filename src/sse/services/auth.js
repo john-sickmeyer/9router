@@ -11,7 +11,7 @@ import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLock
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { codexQuotaLockUpdate, recoverCodexQuotaForSelection, hasOnlyCodexUsageLocks } from "./codexQuota.js";
-import { claudeQuotaLockUpdate, recoverClaudeQuotaForSelection } from "./claudeQuotaRecovery.js";
+import { checkClaudeFableExtraUsage, claudeQuotaLockUpdate, recoverClaudeQuotaForSelection } from "./claudeQuotaRecovery.js";
 import { monitorsUltrafast, rankUltrafastAccounts } from "@/lib/studio/ultrafastHealth.js";
 import { speedOwner } from "open-sse/services/ultrafastPolicy.js";
 import { reserveEnabled, prepareQuotaReserve, readQuotaDecisions, claimNearQuota } from "@/lib/studio/codexQuotaReserve.js";
@@ -46,6 +46,10 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
   const preferredConnectionId = options.ultrafastProbeConnectionId || options.preferredConnectionId || null;
   const requestedModel = options?.requestedModel || model;
   const lockKey = controlLockKey(model, options.requestControls);
+  const claudeFableConnectionId = resolveProviderId(provider) === "claude" && model === "claude-fable-5-2"
+    ? options.claudeFableConnectionId : null;
+  const allowsClaudeFableExtraUsage = claudeFableConnectionId
+    ? await checkClaudeFableExtraUsage(claudeFableConnectionId, model, lockKey, excludeSet) : null;
   const creditCooldowns = options.claudeCreditsOnly ? new Map() : null;
   const isLocked = c => creditCooldowns?.has(c.id) || isModelLockActive(c, model) || isModelLockActive(c, lockKey);
   // Quota HTTP reads run outside the shared selection mutex.
@@ -59,7 +63,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       await prepareQuotaReserve(candidates.filter(c => !excludeSet.has(c.id)));
     }
   }
-  if (resolveProviderId(provider) === "claude") await recoverClaudeQuotaForSelection(model, excludeSet, options.requestControls?.claudeFastAccount?.connectionId);
+  if (resolveProviderId(provider) === "claude" && !claudeFableConnectionId) {
+    await recoverClaudeQuotaForSelection(model, excludeSet, options.requestControls?.claudeFastAccount?.connectionId);
+  }
   // Acquire mutex to prevent race conditions
   const currentMutex = selectionMutex;
   let resolveMutex;
@@ -106,6 +112,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         && speedOwner(exact) === options.ultrafastProbeOwner;
       allConnections = exact?.provider === providerId && (exact.isActive !== false || owned) ? [exact] : [];
     } else allConnections = await getProviderConnections({ provider: providerId, isActive: true });
+    if (claudeFableConnectionId) {
+      allConnections = allConnections.filter(connection => connection.id === claudeFableConnectionId && connection.authType === "oauth");
+    }
     const checkClaudeCredits = options.claudeCreditsOnly || (providerId === "anthropic" && isStudioCuratedCatalogEnabled());
     const claudeCreditKeys = checkClaudeCredits
       ? await eligibleClaudeCreditKeys(allConnections, Date.now(), { includeUnlinked: !options.claudeCreditsOnly, model, cooldowns: creditCooldowns }) : null;
@@ -141,7 +150,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       if (options.ultrafastProbeConnectionId && options.ultrafastProbeConnectionId !== c.id) return false;
       if (openaiOffline(c)) return false;
       if (excludeSet.has(c.id)) return false;
-      if (isLocked(c) && !(providerId === "codex" && options.ultrafastEnrollOnly &&
+      if (isLocked(c) && !allowsClaudeFableExtraUsage?.(c) && !(providerId === "codex" && options.ultrafastEnrollOnly &&
           hasOnlyCodexUsageLocks(c, model, options.requestControls))) return false;
       const enabled = c.providerSpecificData?.enabledModels;
       if (providerId === "codex" && Array.isArray(enabled) && enabled.length && requestedModel && !enabled.includes(requestedModel)) return false;
@@ -340,6 +349,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         strictProxy: resolvedProxy.strictProxy === true,
       },
       connectionId: connection.id,
+      claudeFableExtraUsage: allowsClaudeFableExtraUsage?.(connection),
       claudeCreditRevision: claudeCreditKeys?.get(connection.id),
       claudeCreditTrial,
       apiSessionAttempt: connection.apiSessionAttempt,
@@ -441,7 +451,7 @@ export async function clearAccountError(connectionId, currentConnection, model =
   // Keys to clear: current model's lock + all expired locks
   const keysToClear = allLockKeys.filter(k => {
     if (model && k === `modelLock_${model}`) return true; // succeeded model
-    if (model && k === "modelLock___all") return true;    // account-level lock
+    if (model && k === "modelLock___all" && !currentConnection.claudeFableExtraUsage) return true; // account-level lock
     const expiry = conn[k];
     return expiry && new Date(expiry).getTime() <= now;   // expired
   });

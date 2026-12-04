@@ -4,7 +4,7 @@ import { getClaudeUsage } from "open-sse/services/usage/claude.js";
 import { CLAUDE_QUOTA_RECHECK_MS, CLAUDE_QUOTA_RESET_TOLERANCE_MS, QUOTA_LOOKUP_TIMEOUT_MS } from "open-sse/config/errorConfig.js";
 import { MODEL_LOCK_PREFIX, MODEL_LOCK_ALL } from "open-sse/services/accountFallback.js";
 import { checkAndRefreshToken } from "./tokenRefresh.js";
-import { getClaudeQuotaBlock } from "./claudeQuota.js";
+import { getClaudeQuotaBlock, hasClaudeExtraUsage } from "./claudeQuota.js";
 
 const QUOTA_LOCK_PREFIX = "claudeQuotaLock_";
 const checks = new Map();
@@ -41,8 +41,9 @@ export async function reconcileClaudeQuota(connection, usage) {
   const clear = locks.filter(key => {
     const window = windows.get(key);
     const remaining = usage.quotas[window]?.remainingPercentage;
-    if (!window || typeof remaining !== "number" || !Number.isFinite(remaining) || remaining <= 0
-      || !Number.isFinite(Date.parse(usage.quotas[window]?.resetAt))) return false;
+    if (!window || !Number.isFinite(remaining) || remaining <= 0) return false;
+    const quota = usage.quotas[window];
+    if (!(window === "session (5h)" && quota.idle === true) && !Number.isFinite(Date.parse(quota.resetAt))) return false;
     // A reset of one window cannot override another exhausted applicable window.
     const model = key === MODEL_LOCK_ALL ? null : key.slice(MODEL_LOCK_PREFIX.length).split("@")[0];
     return !getClaudeQuotaBlock(usage, model);
@@ -79,12 +80,14 @@ export async function refreshClaudeQuota(connection, { force = false } = {}) {
     const signal = AbortSignal.timeout(QUOTA_LOOKUP_TIMEOUT_MS);
     const deadline = new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
     try {
-      await Promise.race([deadline, (async () => {
+      return await Promise.race([deadline, (async () => {
         const credentials = await checkAndRefreshToken("claude", connection);
         if (signal.aborted) return;
         const proxy = await resolveConnectionProxyConfig(credentials.providerSpecificData || {});
         const usage = await getClaudeUsage(credentials.accessToken, proxy, { force: true, signal });
-        if (!signal.aborted) await reconcileClaudeQuota(connection, usage);
+        if (signal.aborted) return;
+        await reconcileClaudeQuota(connection, usage);
+        return usage;
       })()]);
     } catch {
       // Failed reads do not establish recovery and never remove locks.
@@ -92,6 +95,26 @@ export async function refreshClaudeQuota(connection, { force = false } = {}) {
   })();
   checks.set(connection.id, entry);
   return entry.promise;
+}
+
+// An Extra Usage request may cross a known included-quota lock for this
+// request only. The lock still applies to other models and connections.
+export async function checkClaudeFableExtraUsage(connectionId, model, lockKey, excluded) {
+  if (excluded.has(connectionId)) return null;
+  const connections = await getProviderConnections({ provider: "claude", isActive: true });
+  const connection = connections.find(candidate => candidate.id === connectionId);
+  if (connection?.authType !== "oauth" || !connection.accessToken) return null;
+  const keys = new Set([MODEL_LOCK_ALL, `${MODEL_LOCK_PREFIX}${model}`, `${MODEL_LOCK_PREFIX}${lockKey}`]);
+  const active = activeLocks(connection).filter(key => keys.has(key));
+  if (!active.length) return null;
+  const usage = await refreshClaudeQuota(connection);
+  if (!hasClaudeExtraUsage(usage)) return null;
+  const proven = new Map(active.filter(key => lockWindow(connection, key, usage)).map(key => [key, connection[key]]));
+  return candidate => {
+    if (candidate.id !== connectionId || candidate.lastErrorAt !== connection.lastErrorAt) return false;
+    const candidateLocks = activeLocks(candidate).filter(key => keys.has(key));
+    return candidateLocks.length > 0 && candidateLocks.every(key => proven.get(key) === candidate[key]);
+  };
 }
 
 export async function recoverClaudeQuotaForSelection(model, excluded, onlyConnectionId = null) {
