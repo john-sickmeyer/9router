@@ -2,6 +2,8 @@ import { buildModelsList } from "../route.js";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
 import { LITHOS_KIMI_ROUTE } from "open-sse/config/lithosai.js";
 import { publicLlmCatalog } from "open-sse/services/studioCatalog.js";
+import { CLAUDE_FAST_MODELS, isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
+import { getSettings } from "@/lib/localDb";
 
 // URL slug → service kind(s). `web` covers both webSearch and webFetch.
 const KIND_SLUG_MAP = {
@@ -57,10 +59,12 @@ export async function GET(request, { params }) {
     // parameter is required because provider-prefixed IDs contain a slash.
     const base = await buildModelsList([LLM_KIND]);
     const lithos = identifier === LITHOS_KIMI_ROUTE;
-    const catalog = lithos ? publicLlmCatalog(base, request?.headers) : base;
+    const bare = identifier.replace(/^cc\//, "");
+    const claude = isStudioCuratedCatalogEnabled() && CLAUDE_FAST_MODELS.has(bare.replace(/@fast$/, ""));
+    const catalog = lithos || claude ? publicLlmCatalog(base, request?.headers, await getSettings()) : base;
     const models = await filterModelsListForKey(keyAccess, catalog);
-    const matchedModel = models.find((candidate) => candidate.id === identifier);
-    const headers = lithos ? { "Cache-Control": "no-store", "Vary": "anthropic-version" } : undefined;
+    const matchedModel = models.find((candidate) => candidate.id === identifier || (claude && candidate.id.replace(/^cc\//, "") === bare));
+    const headers = lithos || claude ? { "Cache-Control": "no-store", "Vary": "anthropic-version" } : undefined;
 
     if (!matchedModel) {
       return json(

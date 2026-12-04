@@ -20,9 +20,14 @@ export const CODEX_EFFORTS = {
   "gpt-6-sol": ["low", "medium", "high", "xhigh", "max"],
   "gpt-6-luna": ["low", "medium", "high", "xhigh", "max"],
 };
-export const CLAUDE_FAST_MODELS = new Set(["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"]);
-// Claude Fast spends extra-usage credits immediately. This Studio opts out.
-export const CLAUDE_FAST_ENABLED = process.env.STUDIO_CLAUDE_FAST_ENABLED === "1";
+export const CLAUDE_FAST_MODELS = new Set(["claude-opus-5-5", "claude-fable-5-2"]);
+// A verified, installation-local OAuth binding is required to spend extra usage.
+export function getClaudeFastAccount(settings) {
+  const account = settings?.studioClaudeFastAccount;
+  if (process.env.STUDIO_CLAUDE_FAST_ENABLED === "0" || typeof account?.connectionId !== "string"
+    || !account.connectionId.trim() || typeof account.accountUuid !== "string" || !account.accountUuid.trim()) return null;
+  return { connectionId: account.connectionId, accountUuid: account.accountUuid };
+}
 export const isStudioCuratedCatalogEnabled = () => process.env.STUDIO_CURATED_CATALOG === "1";
 export const STUDIO_VISIBLE_MODELS = [
   { id: "cx/gpt-6.1-sol", provider: "codex", name: "GPT-6.1 Sol" },
@@ -38,6 +43,7 @@ export const STUDIO_VISIBLE_MODELS = [
 export const STUDIO_CODEX_PICKER_SPEEDS = ["standard", "fast", "ultrafast"];
 export const STUDIO_MODEL_ALIASES = {
   "claude-fable-5-1": "cc/claude-fable-5-1",
+  ...Object.fromEntries([...CLAUDE_FAST_MODELS].map(model => [model + "@fast", "cc/" + model + "@fast"])),
   ...Object.fromEntries(
     STUDIO_VISIBLE_MODELS.map(({ id }) => [id.slice(id.indexOf("/") + 1), id])
   ),

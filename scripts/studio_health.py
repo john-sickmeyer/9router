@@ -33,10 +33,12 @@ def request(port, data_dir, path, payload=None, admin=False, headers=None):
         return error.code, error.read()
 
 
-def catalog_contract(content, anthropic=False, pooled=False, kimi=False, lithos=False):
+def catalog_contract(content, anthropic=False, pooled=False, kimi=False, lithos=False, claude_fast=False):
     models = json.loads(content)['data']
     expected = (CLAUDE if anthropic else
         [f'{"" if pooled else "cx/"}{model}@{speed}' for model in CODEX for speed in SPEEDS] + [f'cc/{model}' for model in CLAUDE])
+    if claude_fast:
+        expected = expected + [f'{"" if anthropic else "cc/"}{model}@fast' for model in CLAUDE]
     if kimi and not anthropic: expected += KIMI
     if lithos and not anthropic: expected.append(LITHOS_KIMI)
     local = [model for model in models if model['id'] == 'local/deepseek-v4.1-flash-native']
@@ -56,7 +58,10 @@ def catalog_contract(content, anthropic=False, pooled=False, kimi=False, lithos=
             if (model.get('context_length') != 1048576 or not caps.get('vision') or not caps.get('tools')
                     or not all(effort.get(level, {}).get('supported') for level in ['low', 'high', 'max'])):
                 raise RuntimeError('LithosAI Kimi catalog metadata is incomplete')
-        if model['id'].split('/')[-1] in CLAUDE:
+        if model['id'].split('/')[-1].split('@')[0] in CLAUDE:
+            if model['id'].endswith('@fast') and (not model.get('display_name', '').endswith(' Fast')
+                    or model.get('studio_controls', {}).get('speed') != 'fast'):
+                raise RuntimeError('Claude Fast picker entry has incomplete speed metadata')
             effort = model.get('capabilities', {}).get('effort', {})
             if not all(effort.get(level, {}).get('supported') for level in EFFORTS):
                 raise RuntimeError('Claude effort metadata is incomplete')
@@ -67,8 +72,9 @@ def live_contract(status, catalog, baseline=None, validate_catalog=True):
     # model contract is live. Keep that read-only check compatible with the
     # previous catalog while enforcing the current contract after activation.
     if validate_catalog:
+        claude_fast = status.get('claudeFastConfigured', False)
         catalog_contract(catalog, pooled=status.get('openaiPool', {}).get('enabled', False),
-                         kimi=bool(status.get('kimiModels')), lithos=bool(status.get('lithosModels')))
+                         kimi=bool(status.get('kimiModels')), lithos=bool(status.get('lithosModels')), claude_fast=claude_fast)
         expected = [f'cx/{model}' for model in CODEX] + [f'cc/{model}' for model in CLAUDE]
         choices = status['choices']
         if sorted(row['id'] for row in choices) != sorted(expected):
@@ -76,8 +82,11 @@ def live_contract(status, catalog, baseline=None, validate_catalog=True):
         for row in choices:
             if row['efforts'] != EFFORTS or 'standard' not in row['speeds']:
                 raise RuntimeError('Studio speed/effort controls are incomplete')
-            if row['id'].startswith('cc/') and row['speeds'] != ['standard']:
-                raise RuntimeError('Claude Fast must remain disabled')
+            if row['id'].startswith('cc/') and row['speeds'] != (['standard','fast'] if claude_fast else ['standard']):
+                raise RuntimeError('Claude picker does not match the configured Fast account policy')
+        fast_accounts = [a for a in status['accounts'] if a['provider'] == 'claude' and 'fast' in a.get('speeds', [])]
+        if len(fast_accounts) > int(claude_fast):
+            raise RuntimeError('Multiple Claude accounts may serve paid Fast requests')
     pool = status.get('openaiPool', {})
     accounts = sorted((row['id'], row['provider']) for row in status.get('connectionIdentities', status['accounts'] + pool.get('accounts', [])))
     if baseline is not None and accounts != baseline:

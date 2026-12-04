@@ -30,7 +30,7 @@ def validate(build, revision, log_path):
         env = {**os.environ, 'PORT': str(port), 'HOSTNAME': '127.0.0.1', 'NODE_ENV': 'production',
             'DATA_DIR': str(data), 'STUDIO_RELEASE': revision, 'STUDIO_MAINTENANCE_FILE': str(marker),
             'STUDIO_UPDATE_STATE_DIR': str(updates),
-            'DISABLE_BACKGROUND_TOKEN_REFRESH': '1', 'STUDIO_CURATED_CATALOG': '1', 'STUDIO_CLAUDE_FAST_ENABLED': '0', 'STUDIO_OPENAI_POOL_ENABLED': '1'}
+            'DISABLE_BACKGROUND_TOKEN_REFRESH': '1', 'STUDIO_CURATED_CATALOG': '1', 'STUDIO_CLAUDE_FAST_ENABLED': '1', 'STUDIO_OPENAI_POOL_ENABLED': '1'}
         with log_path.open('w') as log:
             process = subprocess.Popen([shutil.which('node'), str(build / 'custom-server.js')],
                 cwd=build, env=env, stdout=log, stderr=log)
@@ -115,6 +115,23 @@ def validate(build, revision, log_path):
                     'messages': [{'role': 'user', 'content': 'probe'}], 'max_tokens': 1},
                     headers={'Authorization': 'Bearer ' + key})
                 checks['claude_fast_blocked'] = code == 400 and b'extra-usage credits' in content
+                with sqlite3.connect(data/'db'/'data.sqlite', timeout=10) as db:
+                    db.execute("""UPDATE settings SET data=json_set(data,'$.studioClaudeFastAccount',json(?))""",
+                               (json.dumps({'connectionId':'disabled-fast-fixture','accountUuid':'no-provider-credential'}),))
+                    for account, active in [('disabled-fast-fixture', 0), ('ordinary-claude-fixture', 1)]:
+                        db.execute("""INSERT INTO providerConnections(id,provider,authType,name,isActive,data,createdAt,updatedAt)
+                            VALUES(?,'claude','oauth',?,?,'{}',?,?)""", (account, account, active, stamp, stamp))
+                claude_headers = {'Authorization': 'Bearer ' + key, 'anthropic-version': '2023-06-01'}
+                code, content = call('/v1/models?limit=1000', headers=claude_headers)
+                entries = json.loads(content)['data']
+                checks['claude_fast_picker'] = code == 200 and {m['id'] for m in entries} == {
+                    'claude-opus-5-5', 'claude-opus-5-5@fast', 'claude-fable-5-2', 'claude-fable-5-2@fast'}
+                for base in ('claude-opus-5-5', 'claude-fable-5-2'):
+                    code, content = call('/v1/models/' + base + '@fast', headers=claude_headers)
+                    checks[base + '_fast_lookup'] = code == 200 and json.loads(content)['id'] == base + '@fast'
+                    code, content = call('/v1/messages', payload={'model': base + '@fast', 'max_tokens': 1,
+                        'messages': [{'role': 'user', 'content': 'fixture'}]}, headers=claude_headers)
+                    checks[base + '_fast_exclusive'] = code == 503 and b'designated Claude Fast account' in content
                 marker.write_text('validation')
                 checks['drain'] = call('/v1/chat/completions', payload={
                     'model': 'cx/gpt-6-astra', 'messages': [{'role': 'user', 'content': 'probe'}]})[0] == 503

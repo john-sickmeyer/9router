@@ -63,6 +63,7 @@ export async function observeControlResponse(response, controls, onEvent = async
       if (envelope.usage) billingContext.usage = envelope.usage;
     }
     if (speed) reportedTier = SPEEDS[speed] || speed;
+    if (controls.claudeFastAccount && speed && speed !== "fast") return reject("Anthropic did not serve the requested Fast mode.");
     reportedEffort = envelope.reasoning?.effort || envelope.output_config?.effort || reportedEffort;
     if (openai && data.choices?.some(choice => choice.finish_reason)) chatFinished = true;
     if ((responses && [E.completed, E.done].includes(type)) || (!responses && type === E.messageStop)) {
@@ -74,8 +75,14 @@ export async function observeControlResponse(response, controls, onEvent = async
   // Match the existing Responses converter's transport rule, not just the header.
   if (!codex && !response.headers.get("content-type")?.toLowerCase().includes("text/event-stream")) {
     const text = await response.text();
-    try { await inspect(JSON.parse(text)); if (!terminal) await complete(); }
+    let parsed;
+    try { parsed = JSON.parse(text); await inspect(parsed); if (!terminal) await complete(); }
     catch (error) { if (!failed) await reject("Invalid upstream JSON response"); throw error; }
+    if (controls.pickerModel && parsed.model === controls.model) {
+      const headers = new Headers(response.headers);
+      headers.delete("content-length"); headers.delete("content-encoding");
+      return Response.json({ ...parsed, model: controls.pickerModel }, { status: response.status, headers });
+    }
     return new Response(text, { status: response.status, headers: response.headers });
   }
   const reader = response.body.getReader();
@@ -94,6 +101,12 @@ export async function observeControlResponse(response, controls, onEvent = async
       try { parsed = JSON.parse(data); } catch { return reject("Invalid upstream SSE JSON"); }
       if (terminal) return reject("Upstream sent data after completion");
       await inspect(parsed, event, readAt);
+      // Happier reconciles its current selection from message_start.model.
+      // Report its public picker ID while leaving every signed content event intact.
+      if (controls.pickerModel && (parsed.type || event) === E.messageStart && parsed.message?.model === controls.model) {
+        parsed.message.model = controls.pickerModel;
+        return [...lines.filter(line => !line.startsWith("data:")), "data: " + JSON.stringify(parsed), "", ""].join("\n");
+      }
       // Recent Codex backends use response.done; existing translators expect completed.
       if (codex && (event === E.done || parsed.type === E.done)) {
         parsed.type = E.completed;
@@ -155,5 +168,6 @@ export async function observeControlResponse(response, controls, onEvent = async
   });
   const headers = new Headers(response.headers);
   headers.set("content-type", "text/event-stream");
+  if (controls.pickerModel) { headers.delete("content-length"); headers.delete("content-encoding"); }
   return new Response(stream, { status: response.status, headers });
 }

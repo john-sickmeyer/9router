@@ -59,7 +59,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       await prepareQuotaReserve(candidates.filter(c => !excludeSet.has(c.id)));
     }
   }
-  if (resolveProviderId(provider) === "claude") await recoverClaudeQuotaForSelection(model, excludeSet);
+  if (resolveProviderId(provider) === "claude") await recoverClaudeQuotaForSelection(model, excludeSet, options.requestControls?.claudeFastAccount?.connectionId);
   // Acquire mutex to prevent race conditions
   const currentMutex = selectionMutex;
   let resolveMutex;

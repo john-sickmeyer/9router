@@ -1,4 +1,5 @@
 import { assertOutboundControls } from "../services/studioControls.js";
+import { verifyClaudeFastIdentity } from "../services/claudeFastAccount.js";
 import { HTTP_STATUS, RETRY_CONFIG, DEFAULT_RETRY_CONFIG, resolveRetryEntry, FETCH_CONNECT_TIMEOUT_MS } from "../config/runtimeConfig.js";
 import { shouldRefreshCredentials } from "../services/oauthCredentialManager.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
@@ -139,6 +140,9 @@ export class BaseExecutor {
       // User per-provider override wins over registry headers (blocked names filtered at the API)
       if (providerOverrides?.headers) Object.assign(headers, providerOverrides.headers);
       this.finalizeHeaders(headers, transformedBody, credentials);
+      if (transformedBody?.speed === "fast" && (this.provider === "claude" || this.provider === "anthropic")) {
+        await verifyClaudeFastIdentity(this.provider, transformedBody, credentials, headers, proxyOptions, signal);
+      }
 
       if (!retryAttemptsByUrl[urlIndex]) retryAttemptsByUrl[urlIndex] = 0;
 

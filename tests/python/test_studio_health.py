@@ -34,7 +34,7 @@ class HealthTest(unittest.TestCase):
 
     def test_accidentally_enabled_claude_fast_is_rejected(self):
         self.state['choices'][-1]['speeds'].append('fast')
-        with self.assertRaisesRegex(RuntimeError, 'disabled'): self.check()
+        with self.assertRaisesRegex(RuntimeError, 'Fast account policy'): self.check()
 
     def test_lost_account_is_rejected(self):
         baseline = self.check()

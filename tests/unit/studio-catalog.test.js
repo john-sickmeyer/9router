@@ -54,6 +54,18 @@ describe("Studio picker catalog", () => {
     expect(studioModelCatalog(models.filter(m => m.id === "cc/claude-opus-5-5")).map(m => m.id)).toEqual(["cc/claude-opus-5-5"]);
     expect(studioModelCatalog([])).toEqual([]);
   });
+  it.each([true, false])("shows separate Fast picker entries with native effort controls (Anthropic=%s)", anthropic => {
+    const catalog = studioModelCatalog(models, { anthropic, claudeFast: true });
+    for (const base of ["claude-opus-5-5", "claude-fable-5-2"]) {
+      const id = anthropic ? base : "cc/" + base;
+      const standard = catalog.find(m => m.id === id);
+      expect(catalog.find(m => m.id === id + "@fast")).toMatchObject({
+        display_name: standard.display_name + " Fast", capabilities: standard.capabilities,
+        studio_controls: { speed: "fast", base_model: id },
+      });
+    }
+    expect(studioModelCatalog([], { anthropic, claudeFast: true })).toEqual([]);
+  });
   it("retains explicit Codex speed alias routing independently of discovery", () => {
     expect(resolveControls("codex", "gpt-6-astra@ultrafast(max)", {})).toMatchObject({ tier: "ultrafast", effort: "max" });
   });

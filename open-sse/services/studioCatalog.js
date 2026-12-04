@@ -1,19 +1,19 @@
 import { LOCAL_LLM_ROUTE, LOCAL_LLM_CONTEXT, LOCAL_LLM_CAPABILITIES, LOCAL_LLM_EFFORTS } from "../config/localLlm.js";
-import { STUDIO_VISIBLE_MODELS, STUDIO_CODEX_PICKER_SPEEDS, SPEEDS, SPEED_NAMES, isStudioCuratedCatalogEnabled } from "../config/studioControls.js";
+import { STUDIO_VISIBLE_MODELS, STUDIO_CODEX_PICKER_SPEEDS, SPEEDS, SPEED_NAMES, CLAUDE_FAST_MODELS, getClaudeFastAccount, isStudioCuratedCatalogEnabled } from "../config/studioControls.js";
 import { effortLevels } from "./studioControls.js";
 import { isOpenaiPoolEnabled, OPENAI_POOL_CONTEXT, OPENAI_POOL_PROVIDER } from "../config/openaiPlatform.js";
 import { MOONSHOT_K3_EFFORTS, MOONSHOT_K3_CONTEXT } from "../config/moonshot.js";
 import { LITHOS_KIMI_CAPABILITIES, LITHOS_KIMI_EFFORTS } from "../config/lithosai.js";
 
-export function publicLlmCatalog(models, headers) {
+export function publicLlmCatalog(models, headers, settings) {
   return isStudioCuratedCatalogEnabled()
-    ? studioModelCatalog(models, { anthropic: Boolean(headers?.get("anthropic-version")) })
+    ? studioModelCatalog(models, { anthropic: Boolean(headers?.get("anthropic-version")), claudeFast: Boolean(getClaudeFastAccount(settings)) })
     : models;
 }
 
 // Keep the curated Codex families, with explicit speed-only choices. Effort stays
 // independent, so the picker never grows into every speed/effort permutation.
-export function studioModelCatalog(models, { anthropic = false } = {}) {
+export function studioModelCatalog(models, { anthropic = false, claudeFast = false } = {}) {
   const available = new Map(models.map(model => [model.id, model]));
   const catalog = STUDIO_VISIBLE_MODELS.flatMap(({ id, name, provider }) => {
     if (anthropic && provider !== "claude") return [];
@@ -52,6 +52,10 @@ export function studioModelCatalog(models, { anthropic = false } = {}) {
       };
       if (source.context_length) entry.max_input_tokens = source.context_length;
       if (source.max_completion_tokens) entry.max_tokens = source.max_completion_tokens;
+      if (claudeFast && CLAUDE_FAST_MODELS.has(base)) {
+        return [entry, { ...entry, id: entry.id + "@fast", name: name + " Fast", display_name: name + " Fast",
+          studio_controls: { speed: "fast", effort: null, base_model: entry.id } }];
+      }
     }
     return [entry];
   });

@@ -14,7 +14,7 @@ vi.mock("@/lib/db/repos/claudeCreditsRepo.js", async importOriginal => ({
 }));
 vi.mock("../../open-sse/services/usage/claude.js", () => ({ getClaudeUsage: async () => fx.usage }));
 vi.mock("@/lib/localDb", () => ({
-  getSettings: async () => ({ requireApiKey: false, providerThinking: { codex: { mode: "low" } } }),
+  getSettings: async () => ({ requireApiKey: false, providerThinking: { codex: { mode: "low" } }, studioClaudeFastAccount: fx.fastAccount }),
   getProviderConnections: async (filter = {}) => fx.accounts.filter(c => !filter.provider || c.provider === filter.provider),
   getProviderConnectionById: async id => fx.accounts.find(c => c.id === id),
   updateProviderConnection: async (id, fields) => Object.assign(fx.accounts.find(c => c.id === id), fields),
@@ -41,7 +41,7 @@ vi.mock("../../open-sse/executors/index.js", async () => {
       response: Response.json({ error: { type: "invalid_request_error", message: "Your credit balance is too low" } }, { status: 400 }) };
     if (fx.failFirst && fx.sent.length === 1) return { transformedBody: body, response: Response.json({ error: { message: "Rate limit reached" } }, { status: 429 }) };
     if (isClaude) return { transformedBody: body, response: Response.json({ id: "test", type: "message", role: "assistant", model: args.model,
-      content: [{ type: "text", text: "OK" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }) };
+      content: [{ type: "text", text: "OK" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1, ...(body.speed ? { speed: body.speed } : {}) } }) };
     const payload = { type: "response.completed", response: { id: "test", status: "completed", service_tier: fx.reportedTier || body.service_tier, reasoning: body.reasoning, output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "OK" }] }], usage: { input_tokens: 1, output_tokens: 1 } } };
     return { transformedBody: body, response: new Response(`data: ${JSON.stringify(payload)}\n\n`, { headers: { "content-type": "text/event-stream" } }) };
   } }) };
@@ -50,6 +50,7 @@ const { handleChat } = await import("../../src/sse/handlers/chat.js");
 beforeEach(() => {
   fx.sent = []; fx.events = []; fx.failFirst = false; fx.reportedTier = null; fx.usage = null;
   fx.realCodex = false; fx.creditLinked = false; fx.creditRefusal = false; fx.creditBlocked = false;
+  fx.fastAccount = null;
   fx.accounts = ["one", "two"].map(id => ({ id, provider: "codex", isActive: true, accessToken: "fixture" }));
 });
 
@@ -238,6 +239,41 @@ describe("Studio client-to-provider pipeline", () => {
         expect(await response.text()).toContain("reserves the Anthropic API for Fable");
       }
       expect(fx.sent.map(r => r.account)).toEqual(["subscriber", "subscriber", "subscriber"]);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("serves Fast only on the designated OAuth account, including native speed fields and API-first Fable", async () => {
+    vi.stubEnv("STUDIO_CURATED_CATALOG", "1");
+    try {
+      fx.creditLinked = true;
+      fx.fastAccount = { connectionId: "fast-owner", accountUuid: "account-fixture" };
+      fx.accounts = [
+        { id: "grant-key", provider: "anthropic", authType: "apikey", isActive: true, apiKey: "fixture" },
+        { id: "other", provider: "claude", authType: "oauth", isActive: true, accessToken: "fixture" },
+        { id: "fast-owner", provider: "claude", authType: "oauth", isActive: true, accessToken: "fixture" },
+      ];
+      const send = (model, speed) => handleChat(new Request("http://localhost/v1/messages", { method: "POST",
+        headers: { "content-type": "application/json", "user-agent": "claude-cli/2.1.327 (external, sdk-ts, agent-sdk/0.2.0)" },
+        body: JSON.stringify({ model, speed, stream: false, messages: [{ role: "user", content: "One word." }], max_tokens: 12 }),
+      }));
+      for (const base of ["claude-opus-5-5", "claude-fable-5-2"]) {
+        for (const [model, speed] of [[base + "@fast", undefined], ["cc/" + base + "@fast(high)", undefined], [base, "fast"]]) {
+          const response = await send(model, speed);
+          expect(response.status).toBe(200);
+          expect(response.headers.get("x-9router-route-policy")).toBe("claude-fast-account");
+          expect((await response.json()).model).toBe(speed ? base : base + "@fast");
+          expect(fx.sent.at(-1)).toMatchObject({ account: "fast-owner", body: { model: base, speed: "fast" } });
+        }
+      }
+      fx.sent = []; fx.failFirst = true;
+      expect((await send("claude-fable-5-2@fast")).status).toBe(429);
+      expect(fx.sent.map(row => row.account)).toEqual(["fast-owner"]);
+      fx.sent = []; fx.failFirst = false; fx.accounts[2].isActive = false;
+      expect((await send("claude-fable-5-2@fast")).status).toBe(503);
+      expect((await send("anthropic/claude-fable-5-2", "fast")).status).toBe(400);
+      expect(fx.sent).toEqual([]);
+      expect((await send("cc/claude-fable-5-2")).headers.get("x-9router-serving-provider")).toBe("anthropic");
+      expect(fx.sent.map(row => row.account)).toEqual(["grant-key"]);
     } finally { vi.unstubAllEnvs(); }
   });
   it("rotates Claude after weekly exhaustion and skips it on subsequent requests", async () => {

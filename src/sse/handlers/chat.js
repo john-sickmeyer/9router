@@ -6,7 +6,7 @@ import { OPENAI_POOL_PROVIDER, OPENAI_ELIGIBILITY_RECHECK_MS } from "open-sse/co
 import { pooledConversationError } from "open-sse/services/openaiPlatform.js";
 import { noteOpenaiRefusal } from "@/lib/studio/openaiAvailability.js";
 import { apiSessionKey, OPENAI_SESSION_SCOPE, settleApiSession } from "@/lib/db/repos/apiSessionRepo.js";
-import { isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
+import { getClaudeFastAccount, isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
 import { routeClaudeCredits, claudeCreditFailure, canUseClaudeCredits, isFableCreditModel } from "open-sse/services/claudeCredits.js";
 import { claudeCreditSessionKey, confirmClaudeCreditTrial, hasClaudeCreditLinks, noteClaudeCreditCapacity, settleClaudeCreditSession, suspendClaudeCredits } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { routeOpenaiPool } from "../services/openaiPool.js";
@@ -306,7 +306,16 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   if (isStudioCuratedCatalogEnabled() && modelProvider === "anthropic" && !isFableCreditModel(modelInfo.model)) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Studio reserves the Anthropic API for Fable. Select a Claude subscription model using cc/.");
   }
-  if (!poolOutcome && modelProvider === "claude" &&
+  const controlSettings = await getSettings();
+  let requestControls;
+  try {
+    requestControls = resolveControls(modelProvider, modelInfo.model, body, requestedControls,
+      controlSettings.providerThinking?.[modelProvider], getClaudeFastAccount(controlSettings));
+  } catch (error) {
+    return errorResponse(HTTP_STATUS.BAD_REQUEST, error.message);
+  }
+  // Ordinary Fable traffic can use linked API keys. Fast is a subscription charge.
+  if (!requestControls?.claudeFastAccount && !poolOutcome && modelProvider === "claude" &&
       canUseClaudeCredits(modelStr, modelInfo.model, clientRawRequest?.headers || {}, body) && await hasClaudeCreditLinks()) {
     const sessionId = extractClientSessionId(clientRawRequest?.headers, body, "claude-credits", false);
     const sessionKey = claudeCreditSessionKey(apiKey, splitControlModel(modelInfo.model).model, sessionId);
@@ -318,16 +327,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   }
   const provider = poolOutcome?.member || modelProvider;
   const creditAttempt = provider === "anthropic" && poolOutcome?.policy === "claude-api-first";
-  let model = modelInfo.model;
-  const controlSettings = await getSettings();
-  let requestControls;
-  try {
-    const controlProvider = creditAttempt ? "claude" : provider;
-    requestControls = resolveControls(controlProvider, model, body, requestedControls, controlSettings.providerThinking?.[controlProvider]);
-  } catch (error) {
-    return errorResponse(HTTP_STATUS.BAD_REQUEST, error.message);
-  }
-  if (requestControls) model = requestControls.model;
+  const model = requestControls?.model || modelInfo.model;
   if (provider === "openai") await refreshOpenaiControlCapabilities();
   const openaiSessionKey = provider === "openai"
     ? apiSessionKey(apiKey, "openai-platform", extractClientSessionId(clientRawRequest?.headers, body, "openai-platform", false)) : null;
@@ -362,6 +362,11 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     });
 
     if (credentials?.retrySelection) continue;
+    if (requestControls?.claudeFastAccount && (!credentials || credentials.noEligibleControls || credentials.allRateLimited)) {
+      const message = "The designated Claude Fast account is unavailable. Select standard speed to use the normal pool.";
+      return credentials?.retryAfter ? unavailableResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, message, credentials.retryAfter, credentials.retryAfterHuman)
+        : errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, message);
+    }
     if (credentials?.quotaReserveUnavailable) {
       if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.reason = "codex-quota-reserve"; }
       return errorResponse(503, credentials.lastError, {
@@ -518,6 +523,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     if (result.success) {
       turnRoute?.forwardTo(result.response.headers, credentials.connectionId);
       result.response.headers.set("x-9router-request-id", controlRequestId);
+      if (requestControls?.claudeFastAccount) {
+        result.response.headers.set("x-9router-serving-provider", "claude");
+        result.response.headers.set("x-9router-route-policy", "claude-fast-account");
+      }
       if (requestControls) {
         result.response.headers.set("x-9router-requested-speed", requestControls.tier || "default");
         if (requestControls.effort) result.response.headers.set("x-9router-requested-effort", requestControls.effort);
@@ -525,6 +534,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       return result.response;
     }
 
+    if (requestControls?.claudeFastAccount) return result.response;
     if (creditAttempt || (provider === "anthropic" && credentials.claudeCreditRevision)) {
       const reason = claudeCreditFailure(result);
       if (creditAttempt) poolOutcome.canFallback = Boolean(reason);

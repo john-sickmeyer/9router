@@ -1,4 +1,5 @@
 import { publicLlmCatalog } from "open-sse/services/studioCatalog.js";
+import { isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
 import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind } from "@/shared/constants/models";
 import {
   ALIAS_TO_ID,
@@ -8,7 +9,7 @@ import {
   isAnthropicCompatibleProvider,
   isOpenAICompatibleProvider,
 } from "@/shared/constants/providers";
-import { getProviderConnections, getCombos, getCustomModels, getModelAliases } from "@/lib/localDb";
+import { getProviderConnections, getCombos, getCustomModels, getModelAliases, getSettings } from "@/lib/localDb";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
@@ -718,7 +719,7 @@ export async function GET(request) {
     const models = await buildModelsList([LLM_KIND], { skipDynamicFetch });
     const data = await filterModelsListForKey(
       await getKeyAccessContext(request),
-      publicLlmCatalog(models, request?.headers)
+      publicLlmCatalog(models, request?.headers, isStudioCuratedCatalogEnabled() ? await getSettings() : null)
     );
     return Response.json({ object: "list", data, has_more: false, first_id: data[0]?.id ?? null, last_id: data.at(-1)?.id ?? null }, {
       headers: { "Access-Control-Allow-Origin": "*", "Vary": "anthropic-version", "Cache-Control": "no-store" },

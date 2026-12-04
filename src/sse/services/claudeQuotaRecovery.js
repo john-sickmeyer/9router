@@ -94,9 +94,9 @@ export async function refreshClaudeQuota(connection, { force = false } = {}) {
   return entry.promise;
 }
 
-export async function recoverClaudeQuotaForSelection(model, excluded) {
+export async function recoverClaudeQuotaForSelection(model, excluded, onlyConnectionId = null) {
   const connections = (await getProviderConnections({ provider: "claude", isActive: true }))
-    .filter(connection => !excluded.has(connection.id));
+    .filter(connection => !excluded.has(connection.id) && (!onlyConnectionId || connection.id === onlyConnectionId));
   const relevant = connection => activeLocks(connection).some(key => key === MODEL_LOCK_ALL || key === `${MODEL_LOCK_PREFIX}${model}`);
   const work = Promise.all(connections.filter(connection => connection.accessToken && relevant(connection))
     .map(connection => refreshClaudeQuota(connection)));
