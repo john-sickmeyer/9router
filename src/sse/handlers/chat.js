@@ -314,7 +314,11 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   } catch (error) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, error.message);
   }
-  const claudeFableConnectionId = !poolOutcome && modelProvider === "claude" && !requestControls?.claudeFastAccount &&
+  const fastAccount = requestControls?.claudeFastAccount;
+  // Permit Extra Usage across included-quota holds only when the existing
+  // verified Fast binding is also the designated Fable subscription account.
+  const claudeFableConnectionId = !poolOutcome && modelProvider === "claude" &&
+    (!fastAccount || fastAccount.connectionId === controlSettings.studioClaudeFableConnectionId) &&
     (requestControls?.model || modelInfo.model) === "claude-fable-5-2"
     ? controlSettings.studioClaudeFableConnectionId : null;
   // A designated subscription connection takes precedence over API credits.
@@ -366,7 +370,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     });
 
     if (credentials?.retrySelection) continue;
-    if (claudeFableConnectionId && (!credentials || credentials.noEligibleControls || credentials.allRateLimited)) {
+    if (claudeFableConnectionId && !fastAccount && (!credentials || credentials.noEligibleControls || credentials.allRateLimited)) {
       const message = "The designated Claude Fable 5.2 connection is unavailable.";
       return credentials?.retryAfter ? unavailableResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, message,
         credentials.retryAfter, credentials.retryAfterHuman) : errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, message);
@@ -531,6 +535,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     if (requestControls?.claudeFastAccount) {
       result.response.headers.set("x-9router-route-policy", "claude-fast-account");
       if (!result.success) {
+        if (claudeFableConnectionId && result.status === 429) {
+          await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider,
+            controlLockKey(model, requestControls), result.resetsAtMs);
+        }
         result.response.headers.set("x-9router-request-id", controlRequestId);
         return result.response;
       }
@@ -540,7 +548,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     if (result.success) {
       turnRoute?.forwardTo(result.response.headers, credentials.connectionId);
       result.response.headers.set("x-9router-request-id", controlRequestId);
-      if (claudeFableConnectionId) {
+      if (claudeFableConnectionId && !fastAccount) {
         result.response.headers.set("x-9router-serving-provider", "claude");
         result.response.headers.set("x-9router-route-policy", "claude-fable-account");
       }

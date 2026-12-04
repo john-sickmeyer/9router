@@ -185,7 +185,10 @@ export async function routeClaudeCredits(run, signal) {
     const wakeAt = api.sessionRetryAt > now && api.sessionRetryAt <= deadline
       ? Math.min(api.sessionRetryAt, subscription.retryAt || Infinity) : retryAt;
     try {
-      await delay(Math.max(1, wakeAt - now), undefined, { signal });
+      // A timer callback can arrive before this wall-clock reset timestamp.
+      do {
+        await delay(Math.max(1, wakeAt - Date.now()), undefined, { signal });
+      } while (Date.now() < wakeAt);
     } catch (error) {
       if (signal?.aborted) return errorResponse(499, "Request aborted");
       throw error;

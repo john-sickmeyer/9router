@@ -231,6 +231,28 @@ describe("Claude quota reset recovery", () => {
     expect((await db.getProviderConnectionById(pinned.id))[lock]).toBe(future);
   });
 
+  it("lets the verified Fable Fast account cross an included-quota hold and preserves a Fast refusal", async () => {
+    await account({ [lock]: null });
+    const pinned = await account({ [lock]: null });
+    await auth.markAccountUnavailable(pinned.id, 429, "Session limit", "claude", null,
+      Date.parse(later), { name: "session (5h)" });
+    network.fetch.mockImplementation(async () => Response.json({
+      ...usage(100, 20, 100), extra_usage: { is_enabled: true, monthly_limit: 1000, used_credits: 100 },
+    }));
+    const options = { claudeFableConnectionId: pinned.id, requestControls: {
+      provider: "claude", model, tier: "priority", effort: "max",
+      claudeFastAccount: { connectionId: pinned.id, accountUuid: "verified-fixture" },
+    } };
+
+    const selected = await auth.getProviderCredentials("claude", null, model, options);
+    expect(selected).toMatchObject({ connectionId: pinned.id, claudeFableExtraUsage: true });
+    await auth.markAccountUnavailable(pinned.id, 429, "Provider Fast refusal", "claude",
+      `${model}@priority`, Date.parse(future));
+    expect((await auth.getProviderCredentials("claude", null, model, options)).allRateLimited).toBe(true);
+    expect((await auth.getProviderCredentials("claude", null, model,
+      { claudeFableConnectionId: pinned.id })).connectionId).toBe(pinned.id);
+  });
+
   it("bounds stalled usage reads and leaves the account locked", async () => {
     const c = await account();
     network.fetch.mockImplementation(async () => new Promise(() => {}));
