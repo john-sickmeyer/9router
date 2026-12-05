@@ -143,7 +143,7 @@ export class BaseExecutor {
       // User per-provider override wins over registry headers (blocked names filtered at the API)
       if (providerOverrides?.headers) Object.assign(headers, providerOverrides.headers);
       this.finalizeHeaders(headers, transformedBody, credentials);
-      if (this.provider === "claude" && (credentials.claudeSubscriptionOnly || credentials.claudeFastAccount)) {
+      if (this.provider === "claude" && (credentials.claudeSubscriptionOnly || credentials.claudeFastAccount || credentials.claudeStandardExtraUsageAccount)) {
         // Recheck the actual credential after an OAuth refresh or executor retry.
         const outbound = new Headers(headers);
         if (!credentials.accessToken || outbound.get("authorization") !== "Bearer " + credentials.accessToken || outbound.has("x-api-key")) {
@@ -155,7 +155,7 @@ export class BaseExecutor {
           throw new ClaudeAdmissionError("The selected Claude account has no verified capacity for this speed.");
         }
       }
-      if (transformedBody?.speed === "fast" && (this.provider === "claude" || this.provider === "anthropic")) {
+      if (credentials.claudeStandardExtraUsageAccount || (transformedBody?.speed === "fast" && (this.provider === "claude" || this.provider === "anthropic"))) {
         await verifyClaudeFastIdentity(this.provider, transformedBody, credentials, headers, proxyOptions, signal);
       }
 

@@ -1,7 +1,7 @@
 import { ClaudeAdmissionError } from "./claudeRouting.js";
 import { createHash } from "node:crypto";
 import { QUOTA_LOOKUP_TIMEOUT_MS } from "../config/errorConfig.js";
-import { CLAUDE_FAST_MODELS } from "../config/studioControls.js";
+import { CLAUDE_FAST_MODELS, STANDARD_FABLE_MODEL } from "../config/studioControls.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
 import { U } from "./usage/shared.js";
@@ -24,13 +24,15 @@ export async function readClaudeOAuthAccount(token, proxyOptions, signal) {
 // Check the credential that will actually be sent. A reconnected or refreshed
 // row can carry a new token, including during the executor's authentication retry.
 export async function verifyClaudeFastIdentity(provider, body, credentials, headers, proxyOptions, signal) {
-  const account = credentials?.studioControls?.claudeFastAccount;
+  const standard = credentials?.claudeStandardExtraUsageAccount;
+  const account = standard || credentials?.studioControls?.claudeFastAccount;
   const outbound = new Headers(headers);
   const token = credentials?.accessToken;
-  if (provider !== "claude" || !CLAUDE_FAST_MODELS.has(body.model) || !account?.accountUuid
+  const allowedModel = standard ? body.model === STANDARD_FABLE_MODEL && (!body.speed || body.speed === "standard") : CLAUDE_FAST_MODELS.has(body.model);
+  if (provider !== "claude" || !allowedModel || !account?.accountUuid
     || !account.connectionId || credentials.connectionId !== account.connectionId || !token
     || outbound.get("authorization") !== "Bearer " + token || outbound.has("x-api-key")) {
-    throw new ClaudeAdmissionError("Claude Fast requires the designated OAuth account.");
+    throw new ClaudeAdmissionError("Claude Extra Usage requires the designated OAuth account.");
   }
   const fingerprint = createHash("sha256").update(token).digest("hex");
   const verifiedIdentity = verifiedIdentities.get(account.connectionId);
@@ -39,6 +41,6 @@ export async function verifyClaudeFastIdentity(provider, body, credentials, head
     if (signal?.aborted) throw error;
     return null;
   });
-  if (profile?.uuid !== account.accountUuid) throw new ClaudeAdmissionError("The designated Claude Fast identity could not be verified.");
+  if (profile?.uuid !== account.accountUuid) throw new ClaudeAdmissionError("The designated Claude Extra Usage identity could not be verified.");
   verifiedIdentities.set(account.connectionId, { fingerprint, accountUuid: account.accountUuid });
 }

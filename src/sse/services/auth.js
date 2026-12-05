@@ -1,5 +1,5 @@
 import { connectionSupportsControls, controlLockKey } from "open-sse/services/studioControls.js";
-import { getClaudeExtraUsageAccounts, isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
+import { getClaudeExtraUsageAccounts, isStudioCuratedCatalogEnabled, standardFableExtraAccount, STANDARD_FABLE_EXTRA_LOCK } from "open-sse/config/studioControls.js";
 import { isFableCreditModel } from "open-sse/services/claudeCredits.js";
 import { admitClaudeCreditAttempt, assignClaudeCreditSession, eligibleClaudeCreditKeys, settleClaudeCreditSession } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { openaiOffline } from "@/lib/studio/openaiAvailability.js";
@@ -48,10 +48,10 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
   const lockKey = controlLockKey(model, options.requestControls);
   const claude = resolveProviderId(provider) === "claude";
   const fast = claude && options.requestControls?.tier === "priority";
-  const claudePool = claude && (isStudioCuratedCatalogEnabled() || fast)
-    ? await prepareClaudePool(model, fast, getClaudeExtraUsageAccounts(await getSettings()), excludeSet) : null;
+  const claudeSettings = claude && (isStudioCuratedCatalogEnabled() || fast) ? await getSettings() : null;
+  const claudePool = claudeSettings ? await prepareClaudePool(model, fast, getClaudeExtraUsageAccounts(claudeSettings),
+    excludeSet, standardFableExtraAccount(claudeSettings, model)) : null;
   const creditCooldowns = options.claudeCreditsOnly ? new Map() : null;
-  const isLocked = c => creditCooldowns?.has(c.id) || isModelLockActive(c, model) || isModelLockActive(c, lockKey);
   // Quota HTTP reads run outside the shared selection mutex.
   if (resolveProviderId(provider) === "codex") {
     await recoverCodexQuotaForSelection(model, options.requestControls, excludeSet, requestedModel);
@@ -131,6 +131,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     }
     // A dashboard edit may have completed while provider usage was being read.
     const policySettings = claudePool ? await getSettings() : null;
+    const standardBinding = !fast && standardFableExtraAccount(policySettings, model);
+    const accountLockKey = c => c.id === standardBinding?.connectionId ? STANDARD_FABLE_EXTRA_LOCK : lockKey;
+    const isLocked = c => creditCooldowns?.has(c.id) || isModelLockActive(c, model) || isModelLockActive(c, accountLockKey(c));
     const currentBindings = claudePool ? new Map(getClaudeExtraUsageAccounts(policySettings)
       .map(a => [a.connectionId, a.accountUuid])) : null;
     const connections = allConnections.filter(c => connectionSupportsControls(c, options.requestControls));
@@ -152,10 +155,13 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       if (openaiOffline(c)) return false;
       if (excludeSet.has(c.id)) return false;
       const decision = claudePool?.get(c.id);
+      const standardExtra = c.id === standardBinding?.connectionId;
+      const boundUuid = standardExtra ? standardBinding.accountUuid : currentBindings?.get(c.id);
       if (claudePool && (c.isActive === false || c.authType !== "oauth" || !decision
         || decision.loginAt !== c.providerSpecificData?.claudeReauthorizedAt
-        || currentBindings.get(c.id) !== decision.binding?.accountUuid)) return false;
-      if (isLocked(c) && !decision?.allowsLocks(c, lockKey) && !(providerId === "codex" && options.ultrafastEnrollOnly &&
+        || (!fast && !standardExtra && currentBindings.has(c.id))
+        || boundUuid !== decision.binding?.accountUuid)) return false;
+      if (isLocked(c) && !decision?.allowsLocks(c, accountLockKey(c)) && !(providerId === "codex" && options.ultrafastEnrollOnly &&
           hasOnlyCodexUsageLocks(c, model, options.requestControls))) return false;
       const enabled = c.providerSpecificData?.enabledModels;
       if (providerId === "codex" && Array.isArray(enabled) && enabled.length && requestedModel && !enabled.includes(requestedModel)) return false;
@@ -172,6 +178,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       return true;
     });
 
+    if (standardBinding && availableConnections.some(c => c.id !== standardBinding.connectionId)) {
+      availableConnections = availableConnections.filter(c => c.id !== standardBinding.connectionId);
+    }
     let reserve;
     if (providerId === "codex" && reserveEnabled() && !options.ultrafastEnrollOnly && availableConnections.length) {
       reserve = await readQuotaDecisions(availableConnections);
@@ -217,7 +226,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     if (availableConnections.length === 0) {
       // Find earliest persistent lock or lazy Antigravity quota-cache reset for retry timing.
       const lockedConns = connections.filter(c => isLocked(c));
-      const lockTimes = c => [getModelLockUntil(c, model), getModelLockUntil(c, lockKey), creditCooldowns?.get(c.id)];
+      const lockTimes = c => [getModelLockUntil(c, model), getModelLockUntil(c, accountLockKey(c)), creditCooldowns?.get(c.id)];
       const expiries = lockedConns.map(c => lockTimes(c)
         .filter(Boolean).sort().at(-1)).filter(Boolean);
       if (isAntigravity && model && antigravityQuotaCache) {
@@ -354,7 +363,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         strictProxy: resolvedProxy.strictProxy === true,
       },
       connectionId: connection.id,
-      ...(claudePool && { claudeSubscriptionOnly: !fast, claudeFastAccount: claudePool.get(connection.id).binding }),
+      ...(claudePool && { claudeSubscriptionOnly: !claudePool.get(connection.id).binding,
+        claudeFastAccount: fast ? claudePool.get(connection.id).binding : null,
+        claudeStandardExtraUsageAccount: !fast ? claudePool.get(connection.id).binding : null }),
       claudeCreditRevision: claudeCreditKeys?.get(connection.id),
       claudeCreditTrial,
       apiSessionAttempt: connection.apiSessionAttempt,
@@ -456,7 +467,7 @@ export async function clearAccountError(connectionId, currentConnection, model =
   // Keys to clear: current model's lock + all expired locks
   const keysToClear = allLockKeys.filter(k => {
     if (model && k === `modelLock_${model}`) return true; // succeeded model
-    if (model && k === "modelLock___all" && !currentConnection.claudeFastAccount) return true; // account-level lock
+    if (model && k === "modelLock___all" && !currentConnection.claudeFastAccount && !currentConnection.claudeStandardExtraUsageAccount) return true;
     const expiry = conn[k];
     return expiry && new Date(expiry).getTime() <= now;   // expired
   });

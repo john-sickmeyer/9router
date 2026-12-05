@@ -15,7 +15,8 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   const allConnections = await getProviderConnections();
-  const extraAccounts = getClaudeExtraUsageAccounts(await getSettings());
+  const settings = await getSettings();
+  const extraAccounts = getClaudeExtraUsageAccounts(settings);
   const fastEnabled = claudeFastEnabled(extraAccounts);
   const selected = new Set(extraAccounts.map(a => a.connectionId));
   const connections = allConnections.filter(c => c.isActive !== false);
@@ -39,7 +40,8 @@ export async function GET() {
     choices,
     claudeFastConfigured: fastEnabled,
     claudeExtraUsageAccounts: allConnections.filter(c => c.provider === "claude" && c.authType === "oauth")
-      .map(c => ({ id: c.id, name: c.email || c.name || c.id, active: c.isActive !== false, selected: selected.has(c.id) })),
+      .map(c => ({ id: c.id, name: c.email || c.name || c.id, active: c.isActive !== false, selected: selected.has(c.id),
+        standardFable: c.id === settings.studioClaudeFableStandardExtraUsageAccount?.connectionId })),
     connectionIdentities: allConnections.map(c => ({ id: c.id, provider: c.provider })),
     kimiModels: connections.some(c => c.provider === "moonshot") ? STUDIO_KIMI_MODELS.map(m => m.id) : [],
     lithosModels: configured.has("lithosai") ? [LITHOS_KIMI_ROUTE] : [],

@@ -11,6 +11,8 @@ export async function PUT(request) {
     return Response.json({ error: "Select a Claude OAuth connection and an Extra Usage setting." }, { status: 400 });
   }
   const { connectionId, enabled } = body;
+  const mode = body.mode ?? "fast";
+  if (!["fast", "fable-standard"].includes(mode)) return Response.json({ error: "Unknown Claude routing mode." }, { status: 400 });
   let binding;
   if (enabled) {
     const connection = await getProviderConnectionById(connectionId);
@@ -34,6 +36,10 @@ export async function PUT(request) {
   }
   // Migrate the verified legacy binding on first edit. Independent toggles are atomic.
   await updateSettings(current => {
+    if (mode === "fable-standard") {
+      if (!enabled && current.studioClaudeFableStandardExtraUsageAccount?.connectionId !== connectionId) return {};
+      return { studioClaudeFableStandardExtraUsageAccount: binding || null };
+    }
     const accounts = getClaudeExtraUsageAccounts(current).filter(a => a.connectionId !== connectionId);
     if (binding) accounts.push(binding);
     return { studioClaudeExtraUsageAccounts: accounts };

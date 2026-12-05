@@ -7,24 +7,37 @@ export default function StudioClaudeExtraUsage({ accounts, reload }) {
   const [message, setMessage] = useState("");
   if (!accounts) return null;
 
-  async function update(account, enabled) {
+  const standardAccount = accounts.find(account => account.standardFable);
+  async function update(account, enabled, mode = "fast") {
     setSaving(account.id);
     setMessage("");
     try {
       const res = await fetch("/api/studio/claude-extra-usage", {
         method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ connectionId: account.id, enabled }),
+        body: JSON.stringify({ connectionId: account.id, enabled, mode }),
       });
       if (!res.ok) throw new Error((await res.json()).error || "Could not update Extra Usage.");
       await reload();
-      setMessage(`${account.name} ${enabled ? "selected for" : "removed from"} Fast routing.`);
+      setMessage(`${account.name} ${enabled ? "selected for" : "removed from"} ${mode === "fast" ? "Fast" : "Standard Fable 5.2"} routing.`);
     } catch (error) { setMessage(error.message); }
     finally { setSaving(null); }
   }
 
   return <section className="border border-border rounded-xl p-5 space-y-3">
     <h2 className="font-semibold">Claude Extra Usage</h2>
-    <p className="text-sm text-text-muted">Select the OAuth accounts Fast may use. Enable and fund Extra Usage in Claude for each selected account. Standard requests use other OAuth accounts with included capacity and Extra Usage turned off.</p>
+    <label className="block">Standard Fable 5.2 fallback
+      <select className="block mt-1" value={standardAccount?.id || ""} disabled={saving !== null}
+        onChange={event => {
+          const next = accounts.find(account => account.id === event.target.value);
+          if (next || standardAccount) update(next || standardAccount, Boolean(next), "fable-standard");
+        }}>
+        <option value="">Included capacity only</option>
+        {accounts.filter(account => account.active || account.standardFable).map(account =>
+          <option key={account.id} value={account.id}>{account.name}</option>)}
+      </select>
+    </label>
+    <p className="text-sm text-text-muted">When included capacity runs out, Standard Fable 5.2 can use the selected account’s funded Extra Usage.</p>
+    <p className="text-sm">Fast accounts</p>
     <div className="grid gap-2 sm:grid-cols-2">
       {accounts.map(account => <label key={account.id} className="flex items-center gap-2 break-all">
         <input type="checkbox" checked={account.selected} disabled={saving !== null || (!account.active && !account.selected)}

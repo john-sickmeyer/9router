@@ -14,7 +14,7 @@ vi.mock("@/lib/db/repos/claudeCreditsRepo.js", async importOriginal => ({
 }));
 vi.mock("../../open-sse/services/usage/claude.js", () => ({ getClaudeUsage: async token => fx.usageByToken?.[token] || fx.usage }));
 vi.mock("@/lib/localDb", () => ({
-  getSettings: async () => ({ requireApiKey: false, providerThinking: { codex: { mode: "low" } }, studioClaudeFastAccount: fx.fastAccount, studioClaudeFableConnectionId: fx.oldPin, ...(fx.fastAccounts && { studioClaudeExtraUsageAccounts: fx.fastAccounts }) }),
+  getSettings: async () => ({ requireApiKey: false, providerThinking: { codex: { mode: "low" } }, studioClaudeFastAccount: fx.fastAccount, studioClaudeFableConnectionId: fx.oldPin, studioClaudeFableStandardExtraUsageAccount: fx.standardFable, ...(fx.fastAccounts && { studioClaudeExtraUsageAccounts: fx.fastAccounts }) }),
   getProviderConnections: async (filter = {}) => fx.accounts.filter(c => !filter.provider || c.provider === filter.provider),
   getProviderConnectionById: async id => fx.accounts.find(c => c.id === id),
   updateProviderConnection: async (id, fields) => Object.assign(fx.accounts.find(c => c.id === id), fields),
@@ -52,7 +52,7 @@ const { handleChat } = await import("../../src/sse/handlers/chat.js");
 beforeEach(() => {
   fx.sent = []; fx.events = []; fx.failFirst = false; fx.reportedTier = null; fx.usage = null;
   fx.realCodex = false; fx.creditLinked = false; fx.creditRefusal = false; fx.creditBlocked = false;
-  fx.fastRefusal = false; fx.fastAccount = null; fx.fastAccounts = null; fx.usageByToken = null; fx.oldPin = null;
+  fx.fastRefusal = false; fx.fastAccount = null; fx.fastAccounts = null; fx.usageByToken = null; fx.oldPin = null; fx.standardFable = null;
   fx.accounts = ["one", "two"].map(id => ({ id, provider: "codex", isActive: true, accessToken: "fixture" }));
 });
 
@@ -320,6 +320,39 @@ describe("Studio client-to-provider pipeline", () => {
       expect(fx.sent).toEqual([]);
     } finally { vi.unstubAllEnvs(); }
   });
+  it("falls back from included Fable to the designated funded Standard account and preserves quota holds", async () => {
+    vi.stubEnv("STUDIO_CURATED_CATALOG", "1");
+    try {
+      const model = "claude-fable-5-2";
+      const reset = new Date(Date.now() + 86_400_000).toISOString();
+      const exhausted = { quotas: { "weekly fable (7d)": { remainingPercentage: 0, resetAt: reset } }, extraUsage: null };
+      const funded = { ...exhausted, extraUsage: { is_enabled: true, monthly_limit: 100, used_credits: 7 } };
+      fx.usageByToken = { paid: funded, other: funded, included: { ...exhausted, quotas: { "weekly fable (7d)": { remainingPercentage: 30, resetAt: reset } } } };
+      fx.accounts = ["other", "paid", "included"].map(id => ({ id, provider: "claude", authType: "oauth", isActive: true, accessToken: id }));
+      fx.standardFable = { connectionId: "paid", accountUuid: "uuid-paid" };
+      const account = fx.accounts[1];
+      account["modelLock_" + model] = reset;
+      account["claudeQuotaLock_" + model] = { expiry: reset, window: "weekly fable (7d)" };
+      const send = m => handleChat(new Request("http://localhost/v1/messages", { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ model: m, stream: false,
+          max_tokens: 10, messages: [{ role: "user", content: "Hi" }] }) }));
+      expect((await send(model)).headers.get("x-9router-route-policy")).toBe("claude-included-oauth");
+      fx.usageByToken.included = exhausted;
+      expect((await send("cc/" + model)).headers.get("x-9router-route-policy")).toBe("claude-standard-extra-usage");
+      expect(fx.sent.map(r => r.account)).toEqual(["included", "paid"]);
+      expect(fx.sent[1].body.speed).toBeUndefined();
+      expect(account["modelLock_" + model]).toBe(reset);
+      fx.accounts[2].isActive = false;
+      expect((await send("cc/claude-opus-5-5")).status).toBe(503);
+      account["modelLock_" + model + "@standard-extra-usage"] = reset;
+      expect((await send(model)).status).toBe(503);
+      delete account["modelLock_" + model + "@standard-extra-usage"];
+      fx.usageByToken.paid = { ...funded, extraUsage: { ...funded.extraUsage, used_credits: 100 } };
+      expect((await send(model)).status).toBe(503);
+      expect(fx.sent).toHaveLength(2);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("rotates Claude after weekly exhaustion and skips it on subsequent requests", async () => {
     fx.accounts = ["one", "two"].map(id => ({ id, provider: "claude", isActive: true, accessToken: "fixture" }));
     fx.usage = { quotas: { "weekly (7d)": { remainingPercentage: 0, resetAt: "2099-01-01T00:00:00.000Z" } } };

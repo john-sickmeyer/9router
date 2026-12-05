@@ -102,22 +102,23 @@ async function lookupClaudeQuota(connection, force) {
 
 // Evaluate outside the shared selection mutex. Unknown billing state skips only
 // the affected connection. Reuse the provider's per-token cached usage reads.
-export async function prepareClaudePool(model, fast, bindings, excluded) {
+export async function prepareClaudePool(model, fast, bindings, excluded, standardBinding = null) {
   const approved = new Map(bindings.map(binding => [binding.connectionId, binding]));
   const decisions = new Map();
   const connections = await getProviderConnections({ provider: "claude", isActive: true });
   await Promise.all(connections.filter(c => c.isActive !== false && c.authType === "oauth" && c.accessToken
-    && !excluded.has(c.id) && approved.has(c.id) === fast).map(async connection => {
+    && !excluded.has(c.id) && (approved.has(c.id) === fast || (!fast && c.id === standardBinding?.connectionId))).map(async connection => {
+    const binding = fast ? approved.get(connection.id) : (connection.id === standardBinding?.connectionId ? standardBinding : null);
     const locks = activeLocks(connection);
-    const usage = locks.length ? await refreshClaudeQuota(connection) : await lookupClaudeQuota(connection, false);
-    if (fast ? !hasClaudeExtraUsage(usage) : !hasIncludedClaudeUsage(usage, model)) return;
-    // Fast may cross a proven included-quota hold, never a Fast refusal or an auth error.
-    const includedLocks = new Map(locks.filter(key => fast && (key === MODEL_LOCK_ALL || key === MODEL_LOCK_PREFIX + model)
+    const usage = locks.length && (fast || !binding) ? await refreshClaudeQuota(connection) : await lookupClaudeQuota(connection, false);
+    if (binding ? !hasClaudeExtraUsage(usage) : !hasIncludedClaudeUsage(usage, model)) return;
+    // Verified Extra Usage can cover an included-quota hold. Other holds still apply.
+    const includedLocks = new Map(locks.filter(key => binding && (key === MODEL_LOCK_ALL || key === MODEL_LOCK_PREFIX + model)
       && lockWindow(connection, key, usage)).map(key => [key, connection[key]]));
-    decisions.set(connection.id, { binding: approved.get(connection.id),
+    decisions.set(connection.id, { binding,
       loginAt: connection.providerSpecificData?.claudeReauthorizedAt,
       allowsLocks(current, lockKey) {
-        if (!fast || current.lastErrorAt !== connection.lastErrorAt) return false;
+        if (!binding || current.lastErrorAt !== connection.lastErrorAt) return false;
         const relevant = activeLocks(current).filter(key => key === MODEL_LOCK_ALL || key === MODEL_LOCK_PREFIX + model
           || key === MODEL_LOCK_PREFIX + lockKey);
         return relevant.length > 0 && relevant.every(key => includedLocks.get(key) === current[key]);
