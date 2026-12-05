@@ -2,6 +2,8 @@
 import "open-sse/index.js";
 
 import { getSettings, getProviderConnections, updateProviderConnection } from "@/lib/localDb";
+import { isStudioCuratedCatalogEnabled, getClaudeExtraUsageAccounts } from "open-sse/config/studioControls.js";
+import { hasIncludedClaudeUsage } from "open-sse/services/claudeRouting.js";
 import { getClaudeUsage } from "open-sse/services/usage/claude.js";
 import { getCodexUsage } from "open-sse/services/usage/codex.js";
 import { reserveEnabled, saveReserve } from "@/lib/studio/codexQuotaReserve.js";
@@ -219,6 +221,7 @@ async function pingConnection(conn, provider, providerConfig, handler, deps, sta
 
   const observedAt = Date.now();
   const usage = await handler.getUsage(connection.accessToken, proxyOptions, { providerSpecificData:connection.providerSpecificData });
+  if (provider === "claude" && isStudioCuratedCatalogEnabled() && !hasIncludedClaudeUsage(usage, providerConfig.pingModel)) return;
   if (provider === "codex" && reserveEnabled()) {
     await saveReserve(connection, usage?.quotaReserve, "usage", observedAt);
     if (!reserveDecision({ ...usage?.quotaReserve, verifiedAt:observedAt }).routable) return;
@@ -304,6 +307,7 @@ export async function runQuotaAutoPingTick(deps = createDefaultDeps(), state = g
   try {
     const settings = await deps.getSettings();
 
+    const fastAccounts = new Set(getClaudeExtraUsageAccounts(settings).map(a => a.connectionId));
     for (const [provider, providerConfig] of Object.entries(C.providers)) {
       const handler = providerHandlers[provider];
       if (!handler) continue;
@@ -317,6 +321,7 @@ export async function runQuotaAutoPingTick(deps = createDefaultDeps(), state = g
       // reactive ping left off.
       const targets = conns.filter((conn) => (
         conn.authType === "oauth"
+        && !(provider === "claude" && isStudioCuratedCatalogEnabled() && fastAccounts.has(conn.id))
         && (enabledMap[conn.id] === true || normalizePingSchedule(scheduleMap[conn.id]) !== null)
       ));
       for (const conn of targets) {

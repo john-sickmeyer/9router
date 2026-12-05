@@ -23,6 +23,7 @@ beforeAll(async () => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   for (const id of ids.splice(0)) await db.deleteProviderConnection(id);
   network.fetch.mockReset();
 });
@@ -195,62 +196,63 @@ describe("Claude quota reset recovery", () => {
     expect((await db.getProviderConnectionById(c.id)).modelLock___all).toBeNull();
   });
 
-  it("uses confirmed Extra Usage from the designated account for Fable 5.2 only", async () => {
+  it("allows funded Fast through included holds while preserving Fast refusals and the standard pool", async () => {
+    vi.stubEnv("STUDIO_CURATED_CATALOG", "1");
     const other = await account({ [lock]: null });
-    const pinned = await account({ [lock]: null });
-    await auth.markAccountUnavailable(pinned.id, 429, "Session limit", "claude", null,
-      Date.parse(later), { name: "session (5h)" });
-    await auth.markAccountUnavailable(pinned.id, 429, "Fable limit", "claude", model,
-      Date.parse(future), { name: "weekly fable (7d)" });
-    network.fetch.mockImplementation(async () => Response.json({
-      ...usage(100, 20, 100), extra_usage: { is_enabled: true, monthly_limit: 1000, used_credits: 100 },
-    }));
-
-    const options = { claudeFableConnectionId: pinned.id };
+    const paid = await account({ [lock]: null });
+    const binding = { connectionId: paid.id, accountUuid: "verified-fixture" };
+    await db.updateSettings({ studioClaudeExtraUsageAccounts: [binding], studioClaudeFableConnectionId: paid.id });
+    await auth.markAccountUnavailable(paid.id, 429, "Session limit", "claude", null, Date.parse(later), { name: "session (5h)" });
+    await auth.markAccountUnavailable(paid.id, 429, "Fable limit", "claude", model, Date.parse(future), { name: "weekly fable (7d)" });
+    network.fetch.mockImplementation(async (_url, options) => Response.json(
+      options.headers.Authorization.endsWith(paid.accessToken) ? { ...usage(100, 20, 100),
+        extra_usage: { is_enabled: true, monthly_limit: 1000, used_credits: 100 } } : usage()));
+    const options = { requestControls: { provider: "claude", model, tier: "priority", effort: "max", claudeFastAccounts: [binding] } };
+    expect((await select()).connectionId).toBe(other.id);
     const selected = await auth.getProviderCredentials("claude", null, model, options);
-    expect(selected).toMatchObject({ connectionId: pinned.id, claudeFableExtraUsage: true });
-    await auth.clearAccountError(pinned.id, selected, model);
-    expect((await db.getProviderConnectionById(pinned.id)).modelLock___all).toBe(later);
-    expect((await auth.getProviderCredentials("claude", null, "claude-opus-5-5", options)).connectionId).toBe(other.id);
-    expect((await auth.getProviderCredentials("claude", null, "claude-fable-5-1", options)).connectionId).toBe(other.id);
-  });
-
-  it.each([
-    [429, { name: "weekly fable (7d)" }, { is_enabled: true, monthly_limit: 1000, used_credits: 1000 }],
-    [429, { name: "weekly fable (7d)" }, { is_enabled: false, monthly_limit: 1000, used_credits: 0 }],
-    [429, null, { is_enabled: true, monthly_limit: 1000, used_credits: 100 }],
-    [403, null, { is_enabled: true, monthly_limit: 1000, used_credits: 100 }],
-  ])("keeps the designated account unavailable when provider evidence is %j / %j / %j", async (status, quota, extraUsage) => {
-    await account({ [lock]: null });
-    const pinned = await account({ [lock]: null });
-    await auth.markAccountUnavailable(pinned.id, status, "Blocked", "claude", model, Date.parse(future), quota);
-    network.fetch.mockImplementation(async () => Response.json({ ...usage(100), extra_usage: extraUsage }));
-
-    const selected = await auth.getProviderCredentials("claude", null, model, { claudeFableConnectionId: pinned.id });
-    expect(selected.allRateLimited).toBe(true);
-    expect((await db.getProviderConnectionById(pinned.id))[lock]).toBe(future);
-  });
-
-  it("lets the verified Fable Fast account cross an included-quota hold and preserves a Fast refusal", async () => {
-    await account({ [lock]: null });
-    const pinned = await account({ [lock]: null });
-    await auth.markAccountUnavailable(pinned.id, 429, "Session limit", "claude", null,
-      Date.parse(later), { name: "session (5h)" });
-    network.fetch.mockImplementation(async () => Response.json({
-      ...usage(100, 20, 100), extra_usage: { is_enabled: true, monthly_limit: 1000, used_credits: 100 },
-    }));
-    const options = { claudeFableConnectionId: pinned.id, requestControls: {
-      provider: "claude", model, tier: "priority", effort: "max",
-      claudeFastAccount: { connectionId: pinned.id, accountUuid: "verified-fixture" },
-    } };
-
-    const selected = await auth.getProviderCredentials("claude", null, model, options);
-    expect(selected).toMatchObject({ connectionId: pinned.id, claudeFableExtraUsage: true });
-    await auth.markAccountUnavailable(pinned.id, 429, "Provider Fast refusal", "claude",
-      `${model}@priority`, Date.parse(future));
+    expect(selected).toMatchObject({ connectionId: paid.id, claudeFastAccount: binding });
+    await auth.clearAccountError(paid.id, selected, model + "@priority");
+    expect((await db.getProviderConnectionById(paid.id)).modelLock___all).toBe(later);
+    await auth.markAccountUnavailable(paid.id, 429, "Fast refusal", "claude", model + "@priority", Date.parse(future));
     expect((await auth.getProviderCredentials("claude", null, model, options)).allRateLimited).toBe(true);
-    expect((await auth.getProviderCredentials("claude", null, model,
-      { claudeFableConnectionId: pinned.id })).connectionId).toBe(pinned.id);
+    expect((await select()).connectionId).toBe(other.id);
+  });
+
+  it("admits an unlocked subscription immediately after a quota reset", async () => {
+    vi.stubEnv("STUDIO_CURATED_CATALOG", "1");
+    const c = await account({ [lock]: null });
+    let exhausted = true;
+    network.fetch.mockImplementation(async (url, options) => {
+      if (options.method === "POST") { exhausted = false; return Response.json({ result: "reset" }); }
+      if (url.includes("/profile")) return Response.json({ organization: { uuid: "org-fixture" } });
+      return Response.json(usage(exhausted ? 100 : 0));
+    });
+    expect(await select()).toBeNull();
+    expect(await (await reset(c)).json()).toMatchObject({ ok: true });
+    expect((await select()).connectionId).toBe(c.id);
+  });
+
+  it("saves independent account selections, migrates the old binding, and honors an empty selection", async () => {
+    const { PUT } = await import("../../src/app/api/studio/claude-extra-usage/route.js");
+    const { getClaudeExtraUsageAccounts } = await import("../../open-sse/config/studioControls.js");
+    const one = await account({ email: "one@example.test" }), two = await account({ email: "two@example.test" });
+    const legacy = { connectionId: one.id, accountUuid: "uuid-one" };
+    await db.updateSettings({ studioClaudeFastAccount: legacy, studioClaudeExtraUsageAccounts: undefined });
+    expect(getClaudeExtraUsageAccounts(await db.getSettings())).toEqual([legacy]);
+    network.fetch.mockImplementation(async (_url, opts) => {
+      const c = opts.headers.Authorization.endsWith(one.accessToken) ? one : two;
+      return Response.json({ account: { uuid: "uuid-" + c.id, email: c.email } });
+    });
+    const toggle = (c, enabled) => PUT(new Request("http://localhost/api/studio/claude-extra-usage",
+      { method: "PUT", body: JSON.stringify({ connectionId: c.id, enabled }) }));
+    expect((await toggle(two, true)).status).toBe(200);
+    expect(getClaudeExtraUsageAccounts(await db.getSettings()).map(a => a.connectionId)).toEqual([one.id, two.id]);
+    await Promise.all([toggle(one, false), toggle(two, false)]);
+    expect(getClaudeExtraUsageAccounts(await db.getSettings())).toEqual([]);
+    await Promise.all([toggle(one, true), toggle(two, true)]);
+    expect(new Set(getClaudeExtraUsageAccounts(await db.getSettings()).map(a => a.connectionId))).toEqual(new Set([one.id, two.id]));
+    network.fetch.mockImplementation(async () => Response.json({ account: { uuid: "other", email: "wrong@example.test" } }));
+    expect((await toggle(one, true)).status).toBe(409);
   });
 
   it("bounds stalled usage reads and leaves the account locked", async () => {

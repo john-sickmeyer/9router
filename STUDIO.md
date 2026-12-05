@@ -28,7 +28,9 @@ An alias without parentheses selects speed while leaving effort to the client's 
 
 All Studio Codex OAuth accounts use the $500 Pro plan and support Standard, Fast and Ultrafast. The account capability split and its six-hour refresh gate have been removed. Old capability records no longer restrict account selection, and accelerated requests do not fetch per-account capability catalogs. Real quota, capacity, authentication and model locks still govern availability; account switching preserves the requested speed and effort. The same twelve speed aliases remain available in official Happier.
 
-Claude Fast spends extra-usage credits immediately, so it is disabled by default. Native Fast fields and saved Fast aliases return a clear 400 before inference. The transport support remains available only for an operator who deliberately starts a worker with `STUDIO_CLAUDE_FAST_ENABLED=1`; ordinary Studio activation does not set that flag.
+Standard Claude sessions rotate through active OAuth connections with included capacity for the requested model. The router checks each reported five-hour, weekly, and model-specific window. It skips accounts selected for Fast and accounts with provider-side Extra Usage enabled. Bare Claude model names and `cc/` aliases use the same policy, including Fable. Linked Console credits remain available through explicit Anthropic API routes.
+
+In **Studio controls > Claude Extra Usage**, select the OAuth connections Fast may use. The router verifies the Claude identity on selection and before sending Fast requests. Fast requires available provider-side Extra Usage and can retry on another selected account. When the selected accounts have no capacity, Fast returns a 503. Existing installations inherit their verified Fast connection until the selection is edited. The old standard Fable pin is ignored. `STUDIO_CLAUDE_FAST_ENABLED=0` disables Fast dispatch.
 
 ## Happier model discovery
 

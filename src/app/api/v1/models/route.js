@@ -531,7 +531,9 @@ export async function buildModelsList(kindFilter, options = {}) {
       // Config-driven live catalog override (e.g. Kiro returns dynamic
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
-      const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
+      // The curated Studio catalog cannot expose the public OpenCode resolver.
+      // Opening the Claude picker should not make a request to that provider.
+      const liveResolver = options.curatedLlm && providerId === "opencode" ? null : LIVE_MODEL_RESOLVERS[providerId];
       if (liveResolver && !hasExplicitEnabledModels) {
         try {
           const live = await liveResolver(conn);
@@ -716,7 +718,7 @@ export async function GET(request) {
   try {
     // Detect cross-instance recursive /models fetch (another 9router fetching our /models)
     const skipDynamicFetch = request?.headers?.get(INTERNAL_MODELS_FETCH_HEADER) === "1";
-    const models = await buildModelsList([LLM_KIND], { skipDynamicFetch });
+    const models = await buildModelsList([LLM_KIND], { skipDynamicFetch, curatedLlm: isStudioCuratedCatalogEnabled() });
     const data = await filterModelsListForKey(
       await getKeyAccessContext(request),
       publicLlmCatalog(models, request?.headers, isStudioCuratedCatalogEnabled() ? await getSettings() : null)

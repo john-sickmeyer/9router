@@ -1,4 +1,4 @@
-import { CONTROL_PROVIDERS, SPEEDS, CODEX_EFFORTS, CLAUDE_EFFORTS, CLAUDE_FAST_MODELS, CAPABILITY_TTL_MS, CODEX_RUNTIME_ONLY_EFFORTS, CODEX_RUNTIME_EFFORT_ERROR } from "../config/studioControls.js";
+import { CONTROL_PROVIDERS, SPEEDS, CODEX_EFFORTS, CLAUDE_EFFORTS, CLAUDE_FAST_MODELS, claudeFastEnabled, CAPABILITY_TTL_MS, CODEX_RUNTIME_ONLY_EFFORTS, CODEX_RUNTIME_EFFORT_ERROR } from "../config/studioControls.js";
 import { getThinkingLevels } from "../providers/thinkingLevels.js";
 import { OPENAI_POOL_MODELS } from "../config/openaiPlatform.js";
 
@@ -30,7 +30,7 @@ export function effortLevels(provider, model) {
   return provider === "codex" ? levels.filter(e => !CODEX_RUNTIME_ONLY_EFFORTS.has(e)) : levels;
 }
 
-export function resolveControls(provider, model, body, requested = {}, providerThinking = null, fastAccount = null) {
+export function resolveControls(provider, model, body, requested = {}, providerThinking = null, fastAccounts = []) {
   if (!CONTROL_PROVIDERS.has(provider)) return null;
   const parsed = splitControlModel(model);
   const base = parsed.model;
@@ -44,8 +44,8 @@ export function resolveControls(provider, model, body, requested = {}, providerT
     throw new ControlError(`Ultrafast has not been verified for ${base}`);
   }
   const claudeFast = !isCodex && tier === "priority";
-  if (claudeFast && (!fastAccount || provider !== "claude")) {
-    throw new ControlError("Claude Fast spends extra-usage credits and requires the designated Claude OAuth connection. Use the Claude Fast picker entry if configured.");
+  if (claudeFast && (!claudeFastEnabled(fastAccounts) || provider !== "claude")) {
+    throw new ControlError("Claude Fast spends extra-usage credits and requires a selected Claude OAuth connection. Select accounts in Studio controls.");
   }
   if (!isCodex && tier && tier !== "default" && (tier !== "priority" || !CLAUDE_FAST_MODELS.has(base))) {
     throw new ControlError(`Fast mode is not supported for ${base}`);
@@ -60,7 +60,7 @@ export function resolveControls(provider, model, body, requested = {}, providerT
   if (isCodex && CODEX_RUNTIME_ONLY_EFFORTS.has(effort)) throw new ControlError(CODEX_RUNTIME_EFFORT_ERROR);
   const levels = effortLevels(provider, base);
   if (effort && !levels.includes(effort)) throw new ControlError(`Unsupported effort '${effort}' for ${base}. Supported: ${levels.join(", ") || "none"}`);
-  return { provider, model: base, tier, effort, ...(claudeFast ? { claudeFastAccount: fastAccount,
+  return { provider, model: base, tier, effort, ...(claudeFast ? { claudeFastAccounts: fastAccounts,
     ...(requested.speed || parsed.speed ? { pickerModel: base + "@fast" } : {}) } : {}) };
 }
 
@@ -99,7 +99,7 @@ export function controlLockKey(model, controls) {
 export function connectionSupportsControls(connection, controls, now = Date.now()) {
   if (controls?.provider === "claude" && controls.tier === "priority") {
     return connection.provider === "claude" && connection.authType === "oauth" && connection.isActive !== false
-      && connection.id === controls.claudeFastAccount?.connectionId;
+      && controls.claudeFastAccounts?.some(a => a.connectionId === connection.id);
   }
   // Studio Codex accounts share all speeds; only API model visibility is account-specific.
   if (controls?.provider !== "openai") return true;

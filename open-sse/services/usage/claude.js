@@ -71,7 +71,7 @@ export async function getClaudeUsage(accessToken, proxyOptions = null, options =
       if (stale) usageCache.set(accessToken, { result: stale, expiresAt: 0 });
       else usageCache.delete(accessToken);
     }
-    if (stale) return stale;
+    if (stale) return { ...stale, stale: true };
     return result;
   })();
 

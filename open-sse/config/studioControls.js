@@ -21,13 +21,15 @@ export const CODEX_EFFORTS = {
   "gpt-6-luna": ["low", "medium", "high", "xhigh", "max"],
 };
 export const CLAUDE_FAST_MODELS = new Set(["claude-opus-5-5", "claude-fable-5-2"]);
-// A verified, installation-local OAuth binding is required to spend extra usage.
-export function getClaudeFastAccount(settings) {
-  const account = settings?.studioClaudeFastAccount;
-  if (process.env.STUDIO_CLAUDE_FAST_ENABLED === "0" || typeof account?.connectionId !== "string"
-    || !account.connectionId.trim() || typeof account.accountUuid !== "string" || !account.accountUuid.trim()) return null;
-  return { connectionId: account.connectionId, accountUuid: account.accountUuid };
+// An explicit empty selection supersedes the legacy single-account binding.
+export function getClaudeExtraUsageAccounts(settings) {
+  const rows = Object.hasOwn(settings || {}, "studioClaudeExtraUsageAccounts")
+    ? settings.studioClaudeExtraUsageAccounts : [settings?.studioClaudeFastAccount];
+  if (!Array.isArray(rows)) return [];
+  return rows.filter(a => typeof a?.connectionId === "string" && a.connectionId.trim()
+    && typeof a.accountUuid === "string" && a.accountUuid.trim());
 }
+export const claudeFastEnabled = accounts => process.env.STUDIO_CLAUDE_FAST_ENABLED !== "0" && accounts.length > 0;
 export const isStudioCuratedCatalogEnabled = () => process.env.STUDIO_CURATED_CATALOG === "1";
 export const STUDIO_VISIBLE_MODELS = [
   { id: "cx/gpt-6.1-sol", provider: "codex", name: "GPT-6.1 Sol" },

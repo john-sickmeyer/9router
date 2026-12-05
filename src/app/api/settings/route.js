@@ -39,6 +39,10 @@ export async function PATCH(request) {
   try {
     const body = await request.json();
 
+    if (Object.hasOwn(body, "studioClaudeExtraUsageAccounts") || Object.hasOwn(body, "studioClaudeFastAccount")) {
+      return NextResponse.json({ error: "Select verified Claude accounts in Studio controls." }, { status: 400 });
+    }
+
     // Strip protected secrets before any internal handling sets them
     for (const key of PROTECTED_SETTING_KEYS) delete body[key];
 

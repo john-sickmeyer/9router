@@ -1,5 +1,5 @@
 import { LOCAL_LLM_ROUTE, LOCAL_LLM_CONTEXT, LOCAL_LLM_CAPABILITIES, LOCAL_LLM_EFFORTS } from "../config/localLlm.js";
-import { STUDIO_VISIBLE_MODELS, STUDIO_CODEX_PICKER_SPEEDS, SPEEDS, SPEED_NAMES, CLAUDE_FAST_MODELS, getClaudeFastAccount, isStudioCuratedCatalogEnabled } from "../config/studioControls.js";
+import { STUDIO_VISIBLE_MODELS, STUDIO_CODEX_PICKER_SPEEDS, SPEEDS, SPEED_NAMES, CLAUDE_FAST_MODELS, getClaudeExtraUsageAccounts, claudeFastEnabled, isStudioCuratedCatalogEnabled } from "../config/studioControls.js";
 import { effortLevels } from "./studioControls.js";
 import { isOpenaiPoolEnabled, OPENAI_POOL_CONTEXT, OPENAI_POOL_PROVIDER } from "../config/openaiPlatform.js";
 import { MOONSHOT_K3_EFFORTS, MOONSHOT_K3_CONTEXT } from "../config/moonshot.js";
@@ -7,7 +7,7 @@ import { LITHOS_KIMI_CAPABILITIES, LITHOS_KIMI_EFFORTS } from "../config/lithosa
 
 export function publicLlmCatalog(models, headers, settings) {
   return isStudioCuratedCatalogEnabled()
-    ? studioModelCatalog(models, { anthropic: Boolean(headers?.get("anthropic-version")), claudeFast: Boolean(getClaudeFastAccount(settings)) })
+    ? studioModelCatalog(models, { anthropic: Boolean(headers?.get("anthropic-version")), claudeFast: claudeFastEnabled(getClaudeExtraUsageAccounts(settings)) })
     : models;
 }
 

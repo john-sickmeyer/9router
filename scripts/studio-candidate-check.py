@@ -133,7 +133,7 @@ def validate(build, revision, log_path):
                     checks[base + '_fast_lookup'] = code == 200 and json.loads(content)['id'] == base + '@fast'
                     code, content = call('/v1/messages', payload={'model': base + '@fast', 'max_tokens': 1,
                         'messages': [{'role': 'user', 'content': 'fixture'}]}, headers=claude_headers)
-                    checks[base + '_fast_exclusive'] = code == 503 and b'designated Claude Fast account' in content
+                    checks[base + '_fast_exclusive'] = code == 503 and b'selected Claude Fast account' in content
                 marker.write_text('validation')
                 checks['drain'] = call('/v1/chat/completions', payload={
                     'model': 'cx/gpt-6-astra', 'messages': [{'role': 'user', 'content': 'probe'}]})[0] == 503

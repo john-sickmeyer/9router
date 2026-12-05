@@ -41,7 +41,7 @@ export default function StudioClaudeCredits({ data, reload }) {
   return <section className="border border-border rounded-xl p-5 space-y-4">
     <h2 className="text-xl font-semibold">Claude API credits</h2>
     <p>Link a Claude account to an API key from its promotional-credit organization.
-      Fable API and Claude Agent SDK requests try linked keys first, then the subscription pool.
+      Use an explicit Anthropic API model to spend linked Console credits on Fable. Standard Claude sessions use the subscription pool.
       Opus, other Claude models, and Claude Code sessions use the subscription pool.</p>
     <Link className="underline" href="/dashboard/providers/anthropic">Add or test an Anthropic API key</Link>
     {data.links.map(link => {

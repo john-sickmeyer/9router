@@ -6,7 +6,7 @@ import { OPENAI_POOL_PROVIDER, OPENAI_ELIGIBILITY_RECHECK_MS } from "open-sse/co
 import { pooledConversationError } from "open-sse/services/openaiPlatform.js";
 import { noteOpenaiRefusal } from "@/lib/studio/openaiAvailability.js";
 import { apiSessionKey, OPENAI_SESSION_SCOPE, settleApiSession } from "@/lib/db/repos/apiSessionRepo.js";
-import { getClaudeFastAccount, isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
+import { getClaudeExtraUsageAccounts, isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
 import { routeClaudeCredits, claudeCreditFailure, canUseClaudeCredits, isFableCreditModel } from "open-sse/services/claudeCredits.js";
 import { claudeCreditSessionKey, confirmClaudeCreditTrial, hasClaudeCreditLinks, noteClaudeCreditCapacity, settleClaudeCreditSession, suspendClaudeCredits } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { routeOpenaiPool } from "../services/openaiPool.js";
@@ -310,19 +310,13 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   let requestControls;
   try {
     requestControls = resolveControls(modelProvider, modelInfo.model, body, requestedControls,
-      controlSettings.providerThinking?.[modelProvider], getClaudeFastAccount(controlSettings));
+      controlSettings.providerThinking?.[modelProvider], getClaudeExtraUsageAccounts(controlSettings));
   } catch (error) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, error.message);
   }
-  const fastAccount = requestControls?.claudeFastAccount;
-  // Permit Extra Usage across included-quota holds only when the existing
-  // verified Fast binding is also the designated Fable subscription account.
-  const claudeFableConnectionId = !poolOutcome && modelProvider === "claude" &&
-    (!fastAccount || fastAccount.connectionId === controlSettings.studioClaudeFableConnectionId) &&
-    (requestControls?.model || modelInfo.model) === "claude-fable-5-2"
-    ? controlSettings.studioClaudeFableConnectionId : null;
-  // A designated subscription connection takes precedence over API credits.
-  if (!claudeFableConnectionId && !requestControls?.claudeFastAccount && !poolOutcome && modelProvider === "claude" &&
+  const fast = modelProvider === "claude" && requestControls?.tier === "priority";
+  const subscriptionRoute = modelProvider === "claude" && isStudioCuratedCatalogEnabled();
+  if (!subscriptionRoute && !fast && !poolOutcome && modelProvider === "claude" &&
       canUseClaudeCredits(modelStr, modelInfo.model, clientRawRequest?.headers || {}, body) && await hasClaudeCreditLinks()) {
     const sessionId = extractClientSessionId(clientRawRequest?.headers, body, "claude-credits", false);
     const sessionKey = claudeCreditSessionKey(apiKey, splitControlModel(modelInfo.model).model, sessionId);
@@ -366,19 +360,16 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       creditSessionKey: creditAttempt ? poolOutcome.creditSessionKey : null,
       requestedModel: requestedModel || model, requestControls, preferredConnectionId: turnRoute?.preferredConnectionId,
       openaiSessionKey, openaiAccountScoped, apiStage: poolOutcome?.stage?.apiStage, speedStage: poolOutcome?.stage?.speedStage,
-      claudeFableConnectionId,
     });
 
     if (credentials?.retrySelection) continue;
-    if (claudeFableConnectionId && !fastAccount && (!credentials || credentials.noEligibleControls || credentials.allRateLimited)) {
-      const message = "The designated Claude Fable 5.2 connection is unavailable.";
+    if ((subscriptionRoute || fast) && (!credentials || credentials.noEligibleControls || credentials.allRateLimited)) {
+      const message = fast ? "No selected Claude Fast account has available Extra Usage."
+        : "No Claude OAuth account has available included capacity for this model.";
+      const headers = { "x-9router-route-policy": fast ? "claude-fast-extra-usage" : "claude-included-oauth",
+        "x-9router-request-id": controlRequestId };
       return credentials?.retryAfter ? unavailableResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, message,
-        credentials.retryAfter, credentials.retryAfterHuman) : errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, message);
-    }
-    if (requestControls?.claudeFastAccount && (!credentials || credentials.noEligibleControls || credentials.allRateLimited)) {
-      const message = "The designated Claude Fast account is unavailable. Select standard speed to use the normal pool.";
-      return credentials?.retryAfter ? unavailableResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, message, credentials.retryAfter, credentials.retryAfterHuman)
-        : errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, message);
+        credentials.retryAfter, credentials.retryAfterHuman, headers) : errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, message, headers);
     }
     if (credentials?.quotaReserveUnavailable) {
       if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.reason = "codex-quota-reserve"; }
@@ -446,7 +437,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     result = await handleChatCore({
       body: { ...structuredClone(body), model: `${provider}/${model}` },
       modelInfo: { provider, model },
-      requestControls,
+      requestControls: fast ? { ...requestControls, claudeFastAccount: credentials.claudeFastAccount } : requestControls,
       ultrafastSample: monitorsUltrafast(requestControls) ? {} : undefined,
       onProviderHeaders: provider === "codex" ? headers => observeQuotaHeaders(credentials._connection, model, headers) : undefined,
       onControlEvent: requestControls ? async (event) => {
@@ -532,25 +523,23 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     if (!result.success && requestControls) {
       await recordControl({ requestId: controlRequestId, connectionId: credentials.connectionId, provider, model, state: "failed", status: result.status });
     }
-    if (requestControls?.claudeFastAccount) {
-      result.response.headers.set("x-9router-route-policy", "claude-fast-account");
-      if (!result.success) {
-        if (claudeFableConnectionId && result.status === 429) {
-          await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider,
-            controlLockKey(model, requestControls), result.resetsAtMs);
-        }
-        result.response.headers.set("x-9router-request-id", controlRequestId);
-        return result.response;
-      }
-      result.response.headers.set("x-9router-serving-provider", "claude");
+    if ((subscriptionRoute || fast) && !result.success && result.fallbackSafe === false) return result.response;
+    if (fast && !result.success) {
+      // A rejected Fast request can retry only on another selected account.
+      const reason = claudeCreditFailure(result);
+      if (!["capacity", "balance", "credentials"].includes(reason) && result.status !== 429) return result.response;
+      await markAccountUnavailable(credentials.connectionId, result.status === 400 || result.status === 402 ? 429 : result.status,
+        result.error, provider, controlLockKey(model, requestControls), result.resetsAtMs);
+      excludeConnectionIds.add(credentials.connectionId);
+      await result.response.body?.cancel();
+      continue;
     }
-
     if (result.success) {
       turnRoute?.forwardTo(result.response.headers, credentials.connectionId);
       result.response.headers.set("x-9router-request-id", controlRequestId);
-      if (claudeFableConnectionId && !fastAccount) {
+      if (subscriptionRoute || fast) {
         result.response.headers.set("x-9router-serving-provider", "claude");
-        result.response.headers.set("x-9router-route-policy", "claude-fable-account");
+        result.response.headers.set("x-9router-route-policy", fast ? "claude-fast-extra-usage" : "claude-included-oauth");
       }
       if (requestControls) {
         result.response.headers.set("x-9router-requested-speed", requestControls.tier || "default");
@@ -601,7 +590,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     if (failureKind === "model") lockModel = model;
     if (provider === "openai" && [401, 403].includes(result.status)) lockModel = null;
     if (provider === "claude" && result.status === 429) {
-      const quota = await checkClaudeQuota({ ...credentials, accessToken: refreshedCredentials.accessToken }, model);
+      const quota = await checkClaudeQuota({ ...credentials, accessToken: refreshedCredentials.accessToken }, model, subscriptionRoute);
       if (quota) {
         claudeQuota = quota;
         resetsAtMs = Math.max(resetsAtMs || 0, quota.resetsAtMs);
@@ -622,7 +611,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       ? true
       : (await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, lockModel, resetsAtMs, claudeQuota)).shouldFallback;
 
-    if (shouldFallback && !claudeFableConnectionId) {
+    if (shouldFallback) {
+      if (subscriptionRoute) await result.response.body?.cancel();
       log.warn("FALLBACK", `⇄ ACC:${credentials.connectionName} UNAVAILABLE (${result.status}) → NEXT ACCOUNT`);
       excludeConnectionIds.add(credentials.connectionId);
       lastError = result.error;

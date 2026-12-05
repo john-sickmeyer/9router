@@ -1,7 +1,7 @@
 // Per-API-key access control: every /v1 handler type is wired to the gate, the
 // gate runs before any credential lookup, and a restricted key calling an allowed
 // combo keeps combo failover (real combo.js).
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const fx = vi.hoisted(() => ({
   combos: [
@@ -240,6 +240,8 @@ describe("video: a body without a readable model is denied for restricted keys",
 });
 
 describe("/v1/models routes filter by key", () => {
+  beforeEach(() => { vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: [] }))); });
+  afterEach(() => { vi.unstubAllGlobals(); });
   it("returns the same curated Lithos model and permissions for single-model and listing requests", async () => {
     vi.stubEnv("STUDIO_CURATED_CATALOG", "1");
     const id = "lithosai/kimi-k3.1-pro-ultra";

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { verifyClaudeFastIdentity } from "../../open-sse/services/claudeFastAccount.js";
 import { observeControlResponse } from "../../open-sse/services/controlResponse.js";
+import { hasIncludedClaudeUsage, hasClaudeExtraUsage } from "../../open-sse/services/claudeRouting.js";
 import * as transport from "../../open-sse/utils/proxyFetch.js";
 
 const model = "claude-fable-5-2";
@@ -10,6 +11,20 @@ const credentials = { connectionId: account.connectionId, accessToken: "test-tok
 const headers = { authorization: "Bearer test-token" };
 
 describe("Claude Fast account identity and selected model", () => {
+  it("admits standard from reported included windows, and Fast only with current Extra Usage evidence", () => {
+    const usage = { extraUsage: null, quotas: { "weekly (7d)": { remainingPercentage: 15 },
+      "weekly fable (7d)": { remainingPercentage: 0 } } };
+    expect(hasIncludedClaudeUsage(usage, model)).toBe(false);
+    expect(hasIncludedClaudeUsage(usage, "claude-opus-5-5")).toBe(true);
+    expect(hasIncludedClaudeUsage({ quotas: usage.quotas }, "claude-opus-5-5")).toBe(false);
+    for (const extra of [null, { is_enabled: false }, { is_enabled: true, used_credits: 50, monthly_limit: 50 }]) {
+      expect(hasClaudeExtraUsage({ ...usage, extraUsage: extra })).toBe(false);
+    }
+    const paid = { ...usage, extraUsage: { is_enabled: true, used_credits: 49, monthly_limit: 50 } };
+    expect(hasIncludedClaudeUsage(paid, "claude-opus-5-5")).toBe(false);
+    expect(hasClaudeExtraUsage(paid)).toBe(true);
+    expect(hasClaudeExtraUsage({ ...paid, stale: true })).toBe(false);
+  });
   it("verifies the provider identity before billing and rechecks it on token rotation", async () => {
     const lookup = vi.spyOn(transport, "proxyAwareFetch").mockResolvedValueOnce(Response.json({ account: { uuid: account.accountUuid } }))
       .mockResolvedValueOnce(Response.json({ account: { uuid: "different-user" } }));

@@ -57,10 +57,10 @@ export async function GET(request, { params }) {
 
     // Match the same LLM catalog exposed by GET /v1/models. A catch-all
     // parameter is required because provider-prefixed IDs contain a slash.
-    const base = await buildModelsList([LLM_KIND]);
     const lithos = identifier === LITHOS_KIMI_ROUTE;
     const bare = identifier.replace(/^cc\//, "");
     const claude = isStudioCuratedCatalogEnabled() && CLAUDE_FAST_MODELS.has(bare.replace(/@fast$/, ""));
+    const base = await buildModelsList([LLM_KIND], { curatedLlm: isStudioCuratedCatalogEnabled() && (lithos || claude) });
     const catalog = lithos || claude ? publicLlmCatalog(base, request?.headers, await getSettings()) : base;
     const models = await filterModelsListForKey(keyAccess, catalog);
     const matchedModel = models.find((candidate) => candidate.id === identifier || (claude && candidate.id.replace(/^cc\//, "") === bare));
