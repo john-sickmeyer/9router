@@ -1,3 +1,4 @@
+import { ClaudeAdmissionError } from "./claudeRouting.js";
 import { createHash } from "node:crypto";
 import { QUOTA_LOOKUP_TIMEOUT_MS } from "../config/errorConfig.js";
 import { CLAUDE_FAST_MODELS } from "../config/studioControls.js";
@@ -29,12 +30,15 @@ export async function verifyClaudeFastIdentity(provider, body, credentials, head
   if (provider !== "claude" || !CLAUDE_FAST_MODELS.has(body.model) || !account?.accountUuid
     || !account.connectionId || credentials.connectionId !== account.connectionId || !token
     || outbound.get("authorization") !== "Bearer " + token || outbound.has("x-api-key")) {
-    throw new Error("Claude Fast requires the designated OAuth account.");
+    throw new ClaudeAdmissionError("Claude Fast requires the designated OAuth account.");
   }
   const fingerprint = createHash("sha256").update(token).digest("hex");
   const verifiedIdentity = verifiedIdentities.get(account.connectionId);
   if (verifiedIdentity?.fingerprint === fingerprint && verifiedIdentity.accountUuid === account.accountUuid) return;
-  const profile = await readClaudeOAuthAccount(token, proxyOptions, signal);
-  if (profile?.uuid !== account.accountUuid) throw new Error("The designated Claude Fast identity could not be verified.");
+  const profile = await readClaudeOAuthAccount(token, proxyOptions, signal).catch(error => {
+    if (signal?.aborted) throw error;
+    return null;
+  });
+  if (profile?.uuid !== account.accountUuid) throw new ClaudeAdmissionError("The designated Claude Fast identity could not be verified.");
   verifiedIdentities.set(account.connectionId, { fingerprint, accountUuid: account.accountUuid });
 }

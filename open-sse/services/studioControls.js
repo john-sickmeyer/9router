@@ -3,7 +3,7 @@ import { getThinkingLevels } from "../providers/thinkingLevels.js";
 import { OPENAI_POOL_MODELS } from "../config/openaiPlatform.js";
 
 export class ControlError extends Error {
-  constructor(message) { super(message); this.status = 400; }
+  constructor(message, status = 400) { super(message); this.status = status; }
 }
 
 // A model alias works even in clients with no independent speed selector.
@@ -45,7 +45,8 @@ export function resolveControls(provider, model, body, requested = {}, providerT
   }
   const claudeFast = !isCodex && tier === "priority";
   if (claudeFast && (!claudeFastEnabled(fastAccounts) || provider !== "claude")) {
-    throw new ControlError("Claude Fast spends extra-usage credits and requires a selected Claude OAuth connection. Select accounts in Studio controls.");
+    throw new ControlError("Claude Fast spends extra-usage credits and requires a selected Claude OAuth connection. Select accounts in Studio controls.",
+      provider === "claude" && CLAUDE_FAST_MODELS.has(base) ? 503 : 400);
   }
   if (!isCodex && tier && tier !== "default" && (tier !== "priority" || !CLAUDE_FAST_MODELS.has(base))) {
     throw new ControlError(`Fast mode is not supported for ${base}`);

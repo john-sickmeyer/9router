@@ -114,7 +114,7 @@ def validate(build, revision, log_path):
                 code, content = call('/v1/messages', payload={'model': 'cc/claude-opus-5-5@fast',
                     'messages': [{'role': 'user', 'content': 'probe'}], 'max_tokens': 1},
                     headers={'Authorization': 'Bearer ' + key})
-                checks['claude_fast_blocked'] = code == 400 and b'extra-usage credits' in content
+                checks['claude_fast_blocked'] = code == 503 and b'extra-usage credits' in content
                 with sqlite3.connect(data/'db'/'data.sqlite', timeout=10) as db:
                     db.execute("""INSERT INTO settings(id,data) VALUES(1,json_object('studioClaudeFastAccount',json(?)))
                         ON CONFLICT(id) DO UPDATE SET data=json_set(settings.data,'$.studioClaudeFastAccount',
@@ -123,6 +123,10 @@ def validate(build, revision, log_path):
                     for account, active in [('disabled-fast-fixture', 0), ('ordinary-claude-fixture', 1)]:
                         db.execute("""INSERT INTO providerConnections(id,provider,authType,name,isActive,data,createdAt,updatedAt)
                             VALUES(?,'claude','oauth',?,?,'{}',?,?)""", (account, account, active, stamp, stamp))
+                code, content = call('/api/studio', admin=True)
+                flags = {row['id']: row['selected'] for row in json.loads(content)['claudeExtraUsageAccounts']}
+                checks['extra_usage_account_selection'] = code == 200 and flags == {
+                    'disabled-fast-fixture': True, 'ordinary-claude-fixture': False}
                 claude_headers = {'Authorization': 'Bearer ' + key, 'anthropic-version': '2023-06-01'}
                 code, content = call('/v1/models?limit=1000', headers=claude_headers)
                 entries = json.loads(content)['data']

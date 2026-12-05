@@ -1,3 +1,5 @@
+export class ClaudeAdmissionError extends Error {}
+
 // Only provider-reported windows that apply to this model constrain included usage.
 export function isClaudeQuotaWindow(name, model) {
   if (name === "session (5h)" || name === "weekly (7d)") return true;

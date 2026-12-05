@@ -46,7 +46,8 @@ vi.mock("@/shared/constants/config", () => ({
   },
 }));
 
-vi.mock("open-sse/providers/shared.js", () => ({
+vi.mock("open-sse/providers/shared.js", async original => ({
+  ...await original(),
   CLAUDE_CLI_SPOOF_HEADERS: { "anthropic-version": "2023-06-01" },
 }));
 
@@ -433,6 +434,26 @@ describe("quota auto-ping", () => {
     await runQuotaAutoPingTick(deps, state);
 
     expect(deps.proxyAwareFetch).not.toHaveBeenCalled();
+  });
+
+  it("sends Studio Claude pings only on accounts with included usage", async () => {
+    vi.stubEnv("STUDIO_CURATED_CATALOG", "1");
+    try {
+      const ids = ["selected", "unselected-paid", "included"];
+      deps.getSettings.mockResolvedValue({
+        studioClaudeExtraUsageAccounts: [{ connectionId: "selected", accountUuid: "fixture" }],
+        claudeAutoPing: { connections: Object.fromEntries(ids.map(id => [id, true])) },
+      });
+      deps.getProviderConnections.mockResolvedValue(ids.map(id => ({ id, authType: "oauth", accessToken: id, provider: "claude" })));
+      getClaudeUsage.mockImplementation(async token => ({
+        extraUsage: token === "included" ? null : { is_enabled: true },
+        quotas: { "session (5h)": { remainingPercentage: 90, resetAt: "2026-01-01T11:59:00.000Z" } },
+      }));
+      await runQuotaAutoPingTick(deps, state);
+      expect(getClaudeUsage.mock.calls.map(call => call[0])).toEqual(["unselected-paid", "included"]);
+      expect(deps.proxyAwareFetch).toHaveBeenCalledTimes(1);
+      expect(new Headers(deps.proxyAwareFetch.mock.calls[0][1].headers).get("authorization")).toBe("Bearer included");
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("keeps Claude session quota key behavior", async () => {

@@ -158,7 +158,7 @@ async function fetchClaudeUsageRaw(accessToken, proxyOptions = null, signal) {
 
       return {
         plan: "Claude Code",
-        extraUsage: data.extra_usage ?? null,
+        ...(Object.hasOwn(data, "extra_usage") && { extraUsage: data.extra_usage }),
         resetCredits: parseClaudeResetGrants(data.cedar_ember),
         quotas,
       };

@@ -1,5 +1,5 @@
 import { assertOutboundControls } from "../services/studioControls.js";
-import { hasIncludedClaudeUsage, hasClaudeExtraUsage } from "../services/claudeRouting.js";
+import { ClaudeAdmissionError, hasIncludedClaudeUsage, hasClaudeExtraUsage } from "../services/claudeRouting.js";
 import { getClaudeUsage } from "../services/usage/claude.js";
 import { QUOTA_LOOKUP_TIMEOUT_MS } from "../config/errorConfig.js";
 import { verifyClaudeFastIdentity } from "../services/claudeFastAccount.js";
@@ -147,12 +147,12 @@ export class BaseExecutor {
         // Recheck the actual credential after an OAuth refresh or executor retry.
         const outbound = new Headers(headers);
         if (!credentials.accessToken || outbound.get("authorization") !== "Bearer " + credentials.accessToken || outbound.has("x-api-key")) {
-          throw new Error("Claude subscription routing requires the selected OAuth credential.");
+          throw new ClaudeAdmissionError("Claude subscription routing requires the selected OAuth credential.");
         }
         const timeout = AbortSignal.timeout(QUOTA_LOOKUP_TIMEOUT_MS);
         const usage = await getClaudeUsage(credentials.accessToken, proxyOptions, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
         if (credentials.claudeSubscriptionOnly ? !hasIncludedClaudeUsage(usage, model) : !hasClaudeExtraUsage(usage)) {
-          throw new Error("The selected Claude account has no verified capacity for this speed.");
+          throw new ClaudeAdmissionError("The selected Claude account has no verified capacity for this speed.");
         }
       }
       if (transformedBody?.speed === "fast" && (this.provider === "claude" || this.provider === "anthropic")) {

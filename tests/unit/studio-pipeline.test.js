@@ -37,6 +37,8 @@ vi.mock("../../open-sse/executors/index.js", async () => {
     const body = isClaude ? args.body : new CodexExecutor().transformRequest(args.model, args.body, true, args.credentials);
     assertOutboundControls(body, args.credentials.studioControls);
     fx.sent.push({ account: args.credentials.connectionId, body: structuredClone(body) });
+    if (fx.fastRefusal && args.credentials.connectionId === "fastA") return { transformedBody: body,
+      response: Response.json({ error: { type: "invalid_request_error", message: "Extra usage is disabled" } }, { status: 400 }) };
     if (fx.creditRefusal && args.credentials.connectionId === "grant-key") return { transformedBody: body,
       response: Response.json({ error: { type: "invalid_request_error", message: "Your credit balance is too low" } }, { status: 400 }) };
     if (fx.failFirst && fx.sent.length === 1) return { transformedBody: body, response: Response.json({ error: { message: "Rate limit reached" } }, { status: 429 }) };
@@ -50,7 +52,7 @@ const { handleChat } = await import("../../src/sse/handlers/chat.js");
 beforeEach(() => {
   fx.sent = []; fx.events = []; fx.failFirst = false; fx.reportedTier = null; fx.usage = null;
   fx.realCodex = false; fx.creditLinked = false; fx.creditRefusal = false; fx.creditBlocked = false;
-  fx.fastAccount = null; fx.fastAccounts = null; fx.usageByToken = null; fx.oldPin = null;
+  fx.fastRefusal = false; fx.fastAccount = null; fx.fastAccounts = null; fx.usageByToken = null; fx.oldPin = null;
   fx.accounts = ["one", "two"].map(id => ({ id, provider: "codex", isActive: true, accessToken: "fixture" }));
 });
 
@@ -305,6 +307,7 @@ describe("Studio client-to-provider pipeline", () => {
       expect(fx.sent.map(r => r.account)).toEqual(["standardA", "standardB"]);
       expect(fx.sent.every(r => r.body.output_config.effort === "max")).toBe(true);
       fx.sent = [];
+      fx.fastRefusal = true;
       response = await send("cc/claude-fable-5-2@fast(max)");
       expect(response.status).toBe(200);
       expect(response.headers.get("x-9router-route-policy")).toBe("claude-fast-extra-usage");

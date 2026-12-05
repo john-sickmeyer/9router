@@ -1,3 +1,4 @@
+import { ClaudeAdmissionError } from "../services/claudeRouting.js";
 import { applyControls } from "../services/studioControls.js";
 import { isFableCreditModel } from "../services/claudeCredits.js";
 import { CODEX_TURN_STATE_HEADER } from "../config/studioControls.js";
@@ -498,14 +499,15 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   } catch (error) {
     await onControlEvent?.({ state: "failed", error: "Request execution failed" });
     trackPendingRequest(model, provider, connectionId, false, true);
-    appendRequestLog({ model, provider, connectionId, status: `FAILED ${error.name === "AbortError" ? 499 : HTTP_STATUS.BAD_GATEWAY}` }).catch(() => { });
+    const status = error.name === "AbortError" ? 499 : error instanceof ClaudeAdmissionError ? 503 : HTTP_STATUS.BAD_GATEWAY;
+    appendRequestLog({ model, provider, connectionId, status: `FAILED ${status}` }).catch(() => { });
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId,
       latency: { ttft: 0, total: Date.now() - requestStartTime },
       tokens: { prompt_tokens: 0, completion_tokens: 0 },
       request: extractRequestConfig(body, stream),
       providerRequest: translatedBody || null,
-      response: { error: error.message || String(error), status: error.name === "AbortError" ? 499 : 502, thinking: null },
+      response: { error: error.message || String(error), status, thinking: null },
       pxpipe: pxpipeSummary,
       status: "error"
     })).catch(() => { });
@@ -514,6 +516,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       streamController.handleError(error);
       return createErrorResult(499, "Request aborted");
     }
+    if (error instanceof ClaudeAdmissionError) return { ...createErrorResult(503, error.message), claudeAdmissionRefused: true };
     const errMsg = formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY);
     if (log?.errorLine) {
       log.errorLine(reqTag, "✗", `ERROR 502 · ${provider}/${model} · ${Date.now() - requestStartTime}ms\n    ${errMsg}${error.stack ? `\n    ${error.stack}` : ""}`);

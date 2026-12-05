@@ -34,7 +34,7 @@ afterAll(() => {
 });
 
 function usage(fable = 0, weekly = 20, session) {
-  return { seven_day: { utilization: weekly, resets_at: future },
+  return { extra_usage: null, seven_day: { utilization: weekly, resets_at: future },
     ...(session === undefined ? {} : { five_hour: { utilization: session, resets_at: later } }),
     limits: [{ kind: "weekly_scoped", percent: fable, resets_at: future, scope: { model: { display_name: "Fable" } } }] };
 }

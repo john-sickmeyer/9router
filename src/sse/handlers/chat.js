@@ -312,7 +312,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     requestControls = resolveControls(modelProvider, modelInfo.model, body, requestedControls,
       controlSettings.providerThinking?.[modelProvider], getClaudeExtraUsageAccounts(controlSettings));
   } catch (error) {
-    return errorResponse(HTTP_STATUS.BAD_REQUEST, error.message);
+    const headers = error.status === 503 ? { "x-9router-route-policy": "claude-fast-extra-usage" } : null;
+    return errorResponse(error.status || HTTP_STATUS.BAD_REQUEST, error.message, headers);
   }
   const fast = modelProvider === "claude" && requestControls?.tier === "priority";
   const subscriptionRoute = modelProvider === "claude" && isStudioCuratedCatalogEnabled();
@@ -524,10 +525,17 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       await recordControl({ requestId: controlRequestId, connectionId: credentials.connectionId, provider, model, state: "failed", status: result.status });
     }
     if ((subscriptionRoute || fast) && !result.success && result.fallbackSafe === false) return result.response;
+    if ((subscriptionRoute || fast) && result.claudeAdmissionRefused) {
+      excludeConnectionIds.add(credentials.connectionId);
+      await result.response.body?.cancel();
+      continue;
+    }
     if (fast && !result.success) {
       // A rejected Fast request can retry only on another selected account.
       const reason = claudeCreditFailure(result);
-      if (!["capacity", "balance", "credentials"].includes(reason) && result.status !== 429) return result.response;
+      const extraUsageRefused = result.upstreamError && (result.status === 402 || (result.status === 400
+        && /extra usage (?:is |has been )?(?:disabled|exhausted)|fast mode requires extra usage/i.test(result.error)));
+      if (!extraUsageRefused && !["capacity", "balance", "credentials"].includes(reason) && result.status !== 429) return result.response;
       await markAccountUnavailable(credentials.connectionId, result.status === 400 || result.status === 402 ? 429 : result.status,
         result.error, provider, controlLockKey(model, requestControls), result.resetsAtMs);
       excludeConnectionIds.add(credentials.connectionId);
