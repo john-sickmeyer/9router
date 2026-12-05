@@ -84,9 +84,15 @@ def live_contract(status, catalog, baseline=None, validate_catalog=True):
                 raise RuntimeError('Studio speed/effort controls are incomplete')
             if row['id'].startswith('cc/') and row['speeds'] != (['standard','fast'] if claude_fast else ['standard']):
                 raise RuntimeError('Claude picker does not match the configured Fast account policy')
-        fast_accounts = [a for a in status['accounts'] if a['provider'] == 'claude' and 'fast' in a.get('speeds', [])]
-        if len(fast_accounts) > int(claude_fast):
-            raise RuntimeError('Multiple Claude accounts may serve paid Fast requests')
+        fast_accounts = {a['id'] for a in status['accounts'] if a['provider'] == 'claude' and 'fast' in a.get('speeds', [])}
+        selections = status.get('claudeExtraUsageAccounts')
+        if selections is None:
+            if len(fast_accounts) > int(claude_fast):
+                raise RuntimeError('Legacy Claude Fast account eligibility changed')
+        else:
+            allowed = {a['id'] for a in selections if a['selected'] and a['active'] and claude_fast}
+            if fast_accounts != allowed:
+                raise RuntimeError('Claude Fast account eligibility differs from the selected active accounts')
     pool = status.get('openaiPool', {})
     accounts = sorted((row['id'], row['provider']) for row in status.get('connectionIdentities', status['accounts'] + pool.get('accounts', [])))
     if baseline is not None and accounts != baseline:

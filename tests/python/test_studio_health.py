@@ -36,6 +36,23 @@ class HealthTest(unittest.TestCase):
         self.state['choices'][-1]['speeds'].append('fast')
         with self.assertRaisesRegex(RuntimeError, 'Fast account policy'): self.check()
 
+    def test_multiple_fast_accounts_match_the_active_selection(self):
+        self.state['claudeFastConfigured'] = True
+        for choice in self.state['choices']:
+            if choice['id'].startswith('cc/'):
+                choice['speeds'].append('fast')
+        for row in list(self.models):
+            if row['id'].startswith('cc/'):
+                self.models.append({**row, 'id': row['id'] + '@fast', 'display_name': 'Claude Fast',
+                                    'studio_controls': {'speed': 'fast'}})
+        fast_ids = ['claude-account', 'second-account']
+        self.state['accounts'][1]['speeds'] = ['fast']
+        self.state['accounts'].append({'id': fast_ids[1], 'provider': 'claude', 'speeds': ['fast']})
+        self.state['claudeExtraUsageAccounts'] = [{'id': i, 'selected': True, 'active': True} for i in fast_ids]
+        self.check()
+        self.state['claudeExtraUsageAccounts'][1]['selected'] = False
+        with self.assertRaisesRegex(RuntimeError, 'selected active accounts'): self.check()
+
     def test_lost_account_is_rejected(self):
         baseline = self.check()
         self.state['accounts'].pop()
