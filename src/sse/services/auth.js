@@ -11,6 +11,7 @@ import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLock
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { codexQuotaLockUpdate, recoverCodexQuotaForSelection, hasOnlyCodexUsageLocks } from "./codexQuota.js";
+import { preferredIncludedFableConnection } from "open-sse/services/claudeRouting.js";
 import { prepareClaudePool, claudeQuotaLockUpdate, recoverClaudeQuotaForSelection } from "./claudeQuotaRecovery.js";
 import { monitorsUltrafast, rankUltrafastAccounts } from "@/lib/studio/ultrafastHealth.js";
 import { speedOwner } from "open-sse/services/ultrafastPolicy.js";
@@ -286,6 +287,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       if (connection) {
         log.info("AUTH", `${provider} | pinned to ${connection.id?.slice(0, 8)} (${connection.name || connection.email || "unnamed"})`);
       }
+    }
+    if (!connection && providerId === "claude" && policySettings) {
+      connection = preferredIncludedFableConnection(policySettings, availableConnections, model, fast);
     }
     if (!connection && providerId === "openai" && isOpenaiPoolEnabled() && !options.openaiAccountScoped) {
       connection = options.openaiSessionKey

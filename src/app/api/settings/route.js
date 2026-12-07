@@ -40,7 +40,7 @@ export async function PATCH(request) {
     const body = await request.json();
 
     if (Object.hasOwn(body, "studioClaudeExtraUsageAccounts") || Object.hasOwn(body, "studioClaudeFastAccount")
-        || Object.hasOwn(body, "studioClaudeFableStandardExtraUsageAccount")) {
+        || Object.hasOwn(body, "studioClaudeFableStandardExtraUsageAccount") || Object.hasOwn(body, "studioClaudeFableIncludedAccount")) {
       return NextResponse.json({ error: "Select verified Claude accounts in Studio controls." }, { status: 400 });
     }
 

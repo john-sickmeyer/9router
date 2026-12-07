@@ -1,3 +1,5 @@
+import { STANDARD_FABLE_MODEL } from "../config/studioControls.js";
+
 export class ClaudeAdmissionError extends Error {}
 
 // Only provider-reported windows that apply to this model constrain included usage.
@@ -20,4 +22,16 @@ export function hasClaudeExtraUsage(usage) {
   if (usage?.stale || extra?.is_enabled !== true) return false;
   return extra.monthly_limit === null || (Number.isFinite(extra.monthly_limit)
     && Number.isFinite(extra.used_credits) && extra.used_credits >= 0 && extra.used_credits < extra.monthly_limit);
+}
+
+// Choose only among already-admitted connections. If the preferred account
+// cannot serve this request, the caller keeps the ordinary pool strategy.
+export function preferredIncludedFableConnection(settings, eligible, model, fast) {
+  const binding = settings?.studioClaudeFableIncludedAccount;
+  if (fast || model !== STANDARD_FABLE_MODEL || !binding?.connectionId || !binding.accountUuid
+    || settings.studioClaudeFableStandardExtraUsageAccount?.connectionId === binding.connectionId) return null;
+  return eligible.find(c => c.provider === "claude" && c.authType === "oauth"
+    && c.id === binding.connectionId && (c.providerSpecificData?.claudeAccountId
+      ? c.providerSpecificData.claudeAccountId === binding.accountUuid
+      : Boolean(binding.accountEmail) && typeof c.email === "string" && c.email.trim().toLowerCase() === binding.accountEmail)) || null;
 }

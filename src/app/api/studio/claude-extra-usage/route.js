@@ -8,11 +8,11 @@ import { readClaudeOAuthAccount } from "open-sse/services/claudeFastAccount.js";
 export async function PUT(request) {
   const body = await request.json().catch(() => null);
   if (typeof body?.connectionId !== "string" || !body.connectionId || typeof body.enabled !== "boolean") {
-    return Response.json({ error: "Select a Claude OAuth connection and an Extra Usage setting." }, { status: 400 });
+    return Response.json({ error: "Select a Claude OAuth connection and a routing setting." }, { status: 400 });
   }
   const { connectionId, enabled } = body;
   const mode = body.mode ?? "fast";
-  if (!["fast", "fable-standard"].includes(mode)) return Response.json({ error: "Unknown Claude routing mode." }, { status: 400 });
+  if (!["fast", "fable-standard", "fable-included"].includes(mode)) return Response.json({ error: "Unknown Claude routing mode." }, { status: 400 });
   let binding;
   if (enabled) {
     const connection = await getProviderConnectionById(connectionId);
@@ -30,12 +30,17 @@ export async function PUT(request) {
         return Response.json({ error: "Reauthorize this connection to verify its Claude account." }, { status: 409 });
       }
       binding = { connectionId, accountUuid: account.uuid };
+      if (mode === "fable-included" && email) binding.accountEmail = email;
     } catch {
       return Response.json({ error: "Claude could not verify this account. Try again or reauthorize the connection." }, { status: 502 });
     }
   }
   // Migrate the verified legacy binding on first edit. Independent toggles are atomic.
   await updateSettings(current => {
+    if (mode === "fable-included") {
+      if (!enabled && current.studioClaudeFableIncludedAccount?.connectionId !== connectionId) return {};
+      return { studioClaudeFableIncludedAccount: binding || null };
+    }
     if (mode === "fable-standard") {
       if (!enabled && current.studioClaudeFableStandardExtraUsageAccount?.connectionId !== connectionId) return {};
       return { studioClaudeFableStandardExtraUsageAccount: binding || null };

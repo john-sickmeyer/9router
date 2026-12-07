@@ -7,6 +7,7 @@ export default function StudioClaudeExtraUsage({ accounts, reload }) {
   const [message, setMessage] = useState("");
   if (!accounts) return null;
 
+  const includedAccount = accounts.find(account => account.preferredIncludedFable);
   const standardAccount = accounts.find(account => account.standardFable);
   async function update(account, enabled, mode = "fast") {
     setSaving(account.id);
@@ -16,7 +17,7 @@ export default function StudioClaudeExtraUsage({ accounts, reload }) {
         method: "PUT", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ connectionId: account.id, enabled, mode }),
       });
-      if (!res.ok) throw new Error((await res.json()).error || "Could not update Extra Usage.");
+      if (!res.ok) throw new Error((await res.json()).error || "Could not update Claude routing.");
       await reload();
       setMessage(`${account.name} ${enabled ? "selected for" : "removed from"} ${mode === "fast" ? "Fast" : "Standard Fable 5.2"} routing.`);
     } catch (error) { setMessage(error.message); }
@@ -24,8 +25,20 @@ export default function StudioClaudeExtraUsage({ accounts, reload }) {
   }
 
   return <section className="border border-border rounded-xl p-5 space-y-3">
-    <h2 className="font-semibold">Claude Extra Usage</h2>
-    <label className="block">Standard Fable 5.2 fallback
+    <h2 className="font-semibold">Claude account routing</h2>
+    <label className="block">Preferred included account for standard Fable 5.2
+      <select className="block mt-1" value={includedAccount?.id || ""} disabled={saving !== null}
+        onChange={event => {
+          const next = accounts.find(account => account.id === event.target.value);
+          if (next || includedAccount) update(next || includedAccount, Boolean(next), "fable-included");
+        }}>
+        <option value="">Use the normal account order</option>
+        {accounts.filter(account => account.preferredIncludedFable || (account.active && !account.selected && !account.standardFable)).map(account =>
+          <option key={account.id} value={account.id}>{account.name}</option>)}
+      </select>
+    </label>
+    <p className="text-sm text-text-muted">If the preferred account cannot serve a request, 9Router tries the other eligible included accounts.</p>
+    <label className="block">Standard Fable 5.2 Extra Usage fallback
       <select className="block mt-1" value={standardAccount?.id || ""} disabled={saving !== null}
         onChange={event => {
           const next = accounts.find(account => account.id === event.target.value);

@@ -272,3 +272,56 @@ describe("Claude quota reset recovery", () => {
     expect(result.lastError).not.toContain("502");
   });
 });
+
+describe("preferred included account for standard Fable", () => {
+  afterEach(async () => {
+    await db.updateSettings({ studioClaudeFableIncludedAccount: null, studioClaudeExtraUsageAccounts: [], studioClaudeFableStandardExtraUsageAccount: null });
+  });
+  async function fixture() {
+    vi.stubEnv("STUDIO_CURATED_CATALOG", "1");
+    const other = await account({ [lock]: null, priority: 1, providerSpecificData: { claudeAccountId: "other" } });
+    const preferred = await account({ [lock]: null, priority: 9, providerSpecificData: { claudeAccountId: "included" } });
+    const paid = await account({ [lock]: null, priority: 3, providerSpecificData: { claudeAccountId: "paid" } });
+    const paidBinding = { connectionId: paid.id, accountUuid: "paid" };
+    const binding = { connectionId: preferred.id, accountUuid: "included" };
+    await db.updateSettings({ studioClaudeExtraUsageAccounts: [paidBinding], studioClaudeFableIncludedAccount: binding,
+      studioClaudeFableStandardExtraUsageAccount: null });
+    network.fetch.mockImplementation(async (_url, opts) => Response.json(opts.headers.Authorization.endsWith(paid.accessToken)
+      ? { ...usage(), extra_usage: { is_enabled: true, monthly_limit: 1000, used_credits: 50 } } : usage()));
+    return { other, preferred, paid, paidBinding, binding };
+  }
+  it("prefers the selected included seat and falls through after a rejected attempt", async () => {
+    const { other, preferred } = await fixture();
+    expect((await select()).connectionId).toBe(preferred.id);
+    expect((await auth.getProviderCredentials("claude", new Set([preferred.id]), model)).connectionId).toBe(other.id);
+  });
+  it("keeps higher-priority Opus and authorized Fast on their own routes", async () => {
+    const { other, paid, paidBinding } = await fixture();
+    expect((await auth.getProviderCredentials("claude", null, "claude-opus-5-5")).connectionId).toBe(other.id);
+    const options = { requestControls: { provider: "claude", model, tier: "priority", effort: "max", claudeFastAccounts: [paidBinding] } };
+    expect((await auth.getProviderCredentials("claude", null, model, options)).connectionId).toBe(paid.id);
+  });
+  it("falls back when the preferred included seat has exhausted its Fable window", async () => {
+    const { other, preferred } = await fixture();
+    network.fetch.mockImplementation(async (_url, opts) => Response.json(usage(opts.headers.Authorization.endsWith(preferred.accessToken) ? 100 : 0)));
+    expect((await select()).connectionId).toBe(other.id);
+  });
+  it("saves and clears the included preference independently of paid routing", async () => {
+    const { other, preferred, paidBinding } = await fixture();
+    const { PUT } = await import("../../src/app/api/studio/claude-extra-usage/route.js");
+    const withEmail = await db.updateProviderConnection(preferred.id, { email: "included@example.test" });
+    network.fetch.mockImplementation(async () => Response.json({ account: { uuid: "included", email: withEmail.email } }));
+    const toggle = (id, enabled) => PUT(new Request("http://localhost/api/studio/claude-extra-usage",
+      { method: "PUT", body: JSON.stringify({ connectionId: id, enabled, mode: "fable-included" }) }));
+    expect((await toggle(preferred.id, true)).status).toBe(200);
+    expect((await toggle(other.id, false)).status).toBe(200);
+    expect((await db.getSettings()).studioClaudeFableIncludedAccount).toMatchObject({ connectionId: preferred.id, accountUuid: "included" });
+    expect((await toggle(preferred.id, false)).status).toBe(200);
+    expect(await db.getSettings()).toMatchObject({ studioClaudeFableIncludedAccount: null, studioClaudeExtraUsageAccounts: [paidBinding] });
+  });
+  it("ignores a stale preference after the destination logs in as another provider account", async () => {
+    const { other, binding } = await fixture();
+    await db.updateSettings({ studioClaudeFableIncludedAccount: { ...binding, accountUuid: "wrong-login" } });
+    expect((await select()).connectionId).toBe(other.id);
+  });
+});

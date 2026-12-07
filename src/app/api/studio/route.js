@@ -39,8 +39,10 @@ export async function GET() {
     ultrafastHealth: await ultrafastStatus(),
     choices,
     claudeFastConfigured: fastEnabled,
+    claudeFableIncludedAccount: settings.studioClaudeFableIncludedAccount || null,
     claudeExtraUsageAccounts: allConnections.filter(c => c.provider === "claude" && c.authType === "oauth")
       .map(c => ({ id: c.id, name: c.email || c.name || c.id, active: c.isActive !== false, selected: selected.has(c.id),
+        preferredIncludedFable: c.id === settings.studioClaudeFableIncludedAccount?.connectionId,
         standardFable: c.id === settings.studioClaudeFableStandardExtraUsageAccount?.connectionId })),
     connectionIdentities: allConnections.map(c => ({ id: c.id, provider: c.provider })),
     kimiModels: connections.some(c => c.provider === "moonshot") ? STUDIO_KIMI_MODELS.map(m => m.id) : [],
