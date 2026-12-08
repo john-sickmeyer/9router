@@ -34,9 +34,20 @@ describe("Studio Gemini native gateway", () => {
     const out = await handleStudioGemini(req(), native, { model, action: "generateContent" }, handle);
     expect(await out.json()).toEqual(response); expect(handle).toHaveBeenCalledTimes(1);
   });
+  it("preserves the CLI's JSON tool schemas without emitting duplicate parameter fields", async () => {
+    const schema = { type: "object", properties: { name: { type: "string" } }, required: ["name"] };
+    const native = { tools: [{ functionDeclarations: [{name:"read_file",parametersJsonSchema:schema},{name:"test",parameters_json_schema:schema}] }] };
+    await handleStudioGemini(req(), native, {model,action:"generateContent"}, async forwarded => {
+      const body = await forwarded.json();
+      expect(body.request.tools[0].functionDeclarations).toEqual([{name:"read_file",parameters:schema},{name:"test",parameters:schema}]);
+      return Response.json({response});
+    });
+    expect(native.tools[0].functionDeclarations[0]).toHaveProperty("parametersJsonSchema");
+  });
+
   it("preserves signed calls and usage across split SSE chunks and multibyte text", async () => {
     const encoder = new TextEncoder();
-    const data = encoder.encode(': ping\r\n\r\ndata: '+JSON.stringify({ response })+'\r\n\r\ndata: '+JSON.stringify({response:{candidates:[{content:{parts:[{text:"éclair"}]}}]}})+'\n\ndata: [DONE]\n\n');
+    const data = encoder.encode(': ping\r\n\r\ndata: '+JSON.stringify({ response })+'\r\n\r\ndata: '+JSON.stringify({response:{candidates:[{content:{parts:[{text:"éclair"}]}}]}})+'\n\ndata: {"response":{}}\n\ndata: {}\n\ndata: [DONE]\n\n');
     const upstream = new ReadableStream({ start(controller) {
       for (let i=0; i<data.length; i+=3) controller.enqueue(data.slice(i,i+3));
       controller.close();
