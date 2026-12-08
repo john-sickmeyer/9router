@@ -1,5 +1,6 @@
 // Studio fork: explicit controls, separate from the generated provider registry.
 // Model-level speed/effort controls shared by all Studio Codex accounts.
+import { STUDIO_GEMINI_MODELS } from "./studioGemini.js";
 import { STUDIO_KIMI_MODELS } from "./moonshot.js";
 import { LITHOS_KIMI_MODEL, LITHOS_KIMI_ROUTE } from "./lithosai.js";
 export const STUDIO_CONTROL_VERSION = 1;
@@ -45,6 +46,7 @@ export const STUDIO_VISIBLE_MODELS = [
   { id: "cc/claude-opus-5-5", provider: "claude", name: "Claude Opus 5.5" },
   { id: "cc/claude-fable-5-2", provider: "claude", name: "Claude Fable 5.2" },
   ...STUDIO_KIMI_MODELS,
+  ...STUDIO_GEMINI_MODELS,
   { id: LITHOS_KIMI_ROUTE, provider: "lithosai", name: LITHOS_KIMI_MODEL.name },
 ];
 // Speed-only picker variants: effort remains a native client control.

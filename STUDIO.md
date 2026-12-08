@@ -40,6 +40,8 @@ Requests bearing `anthropic-version` receive only the two Claude models with Ant
 
 Happier's Codex picker uses Codex `model/list`, not `/v1/models`. Generate a matching native catalog with `python3 scripts/studio-codex-catalog.py VERSION /absolute/path/models.json`, then reference it with `model_catalog_json` in the Codex configuration used by the Happier profile. The generator clones the matching release's full model instructions, tools, context and effort metadata for all twelve aliases. Until the upstream catalog adds GPT-6.2 rows, it clones the corresponding GPT-6.1 Sol and GPT-6 Astra metadata while preserving the GPT-6.2 IDs. Only identity/display fields and the independent speed controls change: the alias owns speed, so a second speed toggle is not exposed. Set the isolated profile's default model to `gpt-6.1-sol@standard`. Regenerate after upgrading the Codex CLI, and refresh Happier's model list. Existing sessions may retain their original selection.
 
+The Studio Google connection publishes Gemini 4 Carbon at Low, Medium and High, and Gemini 4 Hydrogen and Neon at those levels plus XHigh. Happier uses the Gemini CLI model list for its 9Router profile. Its qualified `ag/` selections use the native Google gateway endpoint so signed tool calls and their results survive subsequent turns. Image generation is outside this chat catalog.
+
 The picker also includes **Kimi K3.1 Pro** and **Kimi K3.1 Pro Highspeed** through
 the `moonshot/` API Platform connection. Kimi Thinking offers Low, High and Max;
 Highspeed is a distinct model ID, not an OpenAI service tier. The native catalog

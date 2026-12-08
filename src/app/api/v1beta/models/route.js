@@ -1,3 +1,4 @@
+import { googleStudioRoute } from "open-sse/config/studioGemini.js";
 import { PROVIDER_MODELS } from "@/shared/constants/models";
 
 /**
@@ -41,6 +42,8 @@ export async function GET() {
           name: `models/${provider}/${model.id}`,
           displayName: model.name || model.id,
           description: `${provider} model: ${model.name || model.id}`,
+          ...(googleStudioRoute([provider, model.id + ":generateContent"])
+            ? { methods: ["generateContent", "streamGenerateContent"] } : {}),
         });
 
         if (provider === "gemini") {

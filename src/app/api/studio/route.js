@@ -9,6 +9,7 @@ import { openaiAccountAvailability } from "@/lib/studio/openaiAvailability.js";
 import { openaiRecoveryStatus } from "@/lib/studio/openaiRecovery.js";
 import { CODEX_EFFORTS, CLAUDE_EFFORTS, CLAUDE_FAST_MODELS, getClaudeExtraUsageAccounts, claudeFastEnabled, STUDIO_VISIBLE_MODELS, STUDIO_CODEX_PICKER_SPEEDS, isStudioCuratedCatalogEnabled, CAPABILITY_TTL_MS } from "open-sse/config/studioControls.js";
 import { STUDIO_KIMI_MODELS } from "open-sse/config/moonshot.js";
+import { STUDIO_GEMINI_MODELS } from "open-sse/config/studioGemini.js";
 import { LITHOS_KIMI_ROUTE } from "open-sse/config/lithosai.js";
 
 export const dynamic = "force-dynamic";
@@ -45,6 +46,7 @@ export async function GET() {
         preferredIncludedFable: c.id === settings.studioClaudeFableIncludedAccount?.connectionId,
         standardFable: c.id === settings.studioClaudeFableStandardExtraUsageAccount?.connectionId })),
     connectionIdentities: allConnections.map(c => ({ id: c.id, provider: c.provider })),
+    geminiModels: configured.has("antigravity") ? STUDIO_GEMINI_MODELS.map(m => m.id) : [],
     kimiModels: connections.some(c => c.provider === "moonshot") ? STUDIO_KIMI_MODELS.map(m => m.id) : [],
     lithosModels: configured.has("lithosai") ? [LITHOS_KIMI_ROUTE] : [],
     poolChoices: isOpenaiPoolEnabled() ? OPENAI_POOL_MODELS.map(id => ({ id,

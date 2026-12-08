@@ -79,6 +79,14 @@ describe("Gemini native v1beta endpoint", () => {
     );
   });
 
+  it("lists active Studio Gemini preset formats with both native chat methods", async () => {
+    const { models } = await (await GET()).json();
+    for (const id of ["gemini-4-carbon-low", "gemini-4-neon-xhigh", "gemini-4-hydrogen-high"]) {
+      const entry = models.find(model => model.name === "models/ag/" + id);
+      expect(entry?.supportedGenerationMethods).toEqual(["generateContent", "streamGenerateContent"]);
+    }
+  });
+
   it("lists Gemini TTS models using standard Google model names", async () => {
     const response = await GET();
     const body = await response.json();

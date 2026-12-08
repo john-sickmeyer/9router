@@ -12,6 +12,8 @@ CLAUDE = ['claude-opus-5-5', 'claude-fable-5-2']
 SPEEDS = ['standard', 'fast', 'ultrafast']
 EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 KIMI = ['moonshot/kimi-k3.1-pro', 'moonshot/kimi-k3.1-pro-highspeed']
+GEMINI = [f"ag/gemini-4-{family}-{level}" for family in ("carbon", "hydrogen", "neon")
+          for level in (("low", "medium", "high") if family == "carbon" else ("low", "medium", "high", "xhigh"))]
 LITHOS_KIMI = 'lithosai/kimi-k3.1-pro-ultra'
 
 
@@ -33,12 +35,13 @@ def request(port, data_dir, path, payload=None, admin=False, headers=None):
         return error.code, error.read()
 
 
-def catalog_contract(content, anthropic=False, pooled=False, kimi=False, lithos=False, claude_fast=False):
+def catalog_contract(content, anthropic=False, pooled=False, kimi=False, lithos=False, claude_fast=False, gemini=False):
     models = json.loads(content)['data']
     expected = (CLAUDE if anthropic else
         [f'{"" if pooled else "cx/"}{model}@{speed}' for model in CODEX for speed in SPEEDS] + [f'cc/{model}' for model in CLAUDE])
     if claude_fast:
         expected = expected + [f'{"" if anthropic else "cc/"}{model}@fast' for model in CLAUDE]
+    if gemini and not anthropic: expected += GEMINI
     if kimi and not anthropic: expected += KIMI
     if lithos and not anthropic: expected.append(LITHOS_KIMI)
     local = [model for model in models if model['id'] == 'local/deepseek-v4.1-flash-native']
@@ -74,7 +77,8 @@ def live_contract(status, catalog, baseline=None, validate_catalog=True):
     if validate_catalog:
         claude_fast = status.get('claudeFastConfigured', False)
         catalog_contract(catalog, pooled=status.get('openaiPool', {}).get('enabled', False),
-                         kimi=bool(status.get('kimiModels')), lithos=bool(status.get('lithosModels')), claude_fast=claude_fast)
+                         kimi=bool(status.get('kimiModels')), lithos=bool(status.get('lithosModels')), claude_fast=claude_fast,
+                         gemini=bool(status.get('geminiModels')))
         expected = [f'cx/{model}' for model in CODEX] + [f'cc/{model}' for model in CLAUDE]
         choices = status['choices']
         if sorted(row['id'] for row in choices) != sorted(expected):

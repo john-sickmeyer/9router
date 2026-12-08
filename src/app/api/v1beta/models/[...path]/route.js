@@ -1,3 +1,5 @@
+import { googleStudioRoute } from "open-sse/config/studioGemini.js";
+import { handleStudioGemini } from "open-sse/services/geminiNativeGateway.js";
 import { handleChat } from "@/sse/handlers/chat.js";
 import {
   clearAccountError,
@@ -84,6 +86,9 @@ export async function POST(request, { params }) {
     }
 
     const body = await request.json();
+
+    const studioGemini = googleStudioRoute(path);
+    if (studioGemini) return await handleStudioGemini(request, body, studioGemini, handleChat);
 
     if (isGeminiNativeTtsRequest(model, body)) {
       return await forwardGeminiNativeRequest(request, body, model, action);
