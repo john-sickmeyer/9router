@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createWorkstationTokenSource } from "../../open-sse/services/studioVertexAdc.js";
+import { createWorkstationTokenSource, mintWorkstationVertexToken } from "../../open-sse/services/studioVertexAdc.js";
 import { detectFormatByEndpoint } from "../../open-sse/translator/formats.js";
 import { googleStudioRoute } from "../../open-sse/config/studioGemini.js";
 
@@ -11,6 +11,15 @@ import { VertexExecutor } from "../../open-sse/executors/vertex.js";
 afterEach(() => { vi.unstubAllGlobals(); mockToken.mockReset(); });
 
 describe("Vertex for Happier Gemini", () => {
+  it("retries a cold gcloud timeout once and never exposes credential output", async () => {
+    const timeout = Object.assign(new Error("private fixture"),{killed:true});
+    const run=vi.fn().mockRejectedValueOnce(timeout).mockResolvedValueOnce({stdout:"fake-token\n"});
+    expect(await mintWorkstationVertexToken(run)).toBe("fake-token");
+    expect(run).toHaveBeenCalledTimes(2);
+    const invalid=vi.fn().mockRejectedValue(new Error("private fixture"));
+    await expect(mintWorkstationVertexToken(invalid)).rejects.toThrow("Studio could not refresh its Vertex workstation credentials");
+    expect(invalid).toHaveBeenCalledTimes(1);
+  });
   it("validates the billing project even on cache hits, coalesces refreshes and expires cached tokens", async () => {
     let now = 0, count = 0;
     const validate = vi.fn(async project => { if (project !== "test-project") throw Error("wrong project"); });
