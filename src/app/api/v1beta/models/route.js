@@ -38,11 +38,13 @@ export async function GET() {
     
     for (const [provider, providerModels] of Object.entries(PROVIDER_MODELS)) {
       for (const model of providerModels) {
+        const studio = googleStudioRoute([provider, model.id + ":generateContent"]);
+        if (studio && ["ag", "antigravity"].includes(provider)) continue;
         addModel({
-          name: `models/${provider}/${model.id}`,
+          name: studio ? `models/${studio.model}` : `models/${provider}/${model.id}`,
           displayName: model.name || model.id,
           description: `${provider} model: ${model.name || model.id}`,
-          ...(googleStudioRoute([provider, model.id + ":generateContent"])
+          ...(studio
             ? { methods: ["generateContent", "streamGenerateContent"] } : {}),
         });
 

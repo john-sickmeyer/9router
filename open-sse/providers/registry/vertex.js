@@ -1,4 +1,7 @@
+import { STUDIO_GEMINI_MODELS } from "../../config/studioGemini.js";
+
 export default {
+  apiKeyOptionalWith: "studioWorkstationAdc",
   id: "vertex",
   priority: 40,
   alias: "vertex",
@@ -23,6 +26,7 @@ export default {
     format: "vertex",
   },
   models: [
+    ...STUDIO_GEMINI_MODELS.map(({ id, name, upstreamModel }) => ({ id: id.slice(3), name, upstreamModelId: upstreamModel, defaultLocation: "global" })),
     // Argon is served only from the global/us/eu multi-regions, never regional locations.
     { id: "gemini-4-argon", name: "Gemini 4 Argon", defaultLocation: "global" },
     { id: "gemini-3.1-pro-preview", name: "Gemini 3.1 Pro Preview" },

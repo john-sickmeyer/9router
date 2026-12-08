@@ -46,7 +46,7 @@ export async function GET() {
         preferredIncludedFable: c.id === settings.studioClaudeFableIncludedAccount?.connectionId,
         standardFable: c.id === settings.studioClaudeFableStandardExtraUsageAccount?.connectionId })),
     connectionIdentities: allConnections.map(c => ({ id: c.id, provider: c.provider })),
-    geminiModels: configured.has("antigravity") ? STUDIO_GEMINI_MODELS.map(m => m.id) : [],
+    geminiModels: configured.has("vertex") ? STUDIO_GEMINI_MODELS.map(m => m.id) : [],
     kimiModels: connections.some(c => c.provider === "moonshot") ? STUDIO_KIMI_MODELS.map(m => m.id) : [],
     lithosModels: configured.has("lithosai") ? [LITHOS_KIMI_ROUTE] : [],
     poolChoices: isOpenaiPoolEnabled() ? OPENAI_POOL_MODELS.map(id => ({ id,

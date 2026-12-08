@@ -6,6 +6,7 @@ import { observeControlResponse } from "../services/controlResponse.js";
 import { preflightOpenaiStream } from "../services/openaiPlatform.js";
 import { detectFormat, getTargetFormat, resolveTransport } from "../services/provider.js";
 import { translateRequest } from "../translator/index.js";
+import { studioVertexPreset } from "../config/studioGemini.js";
 import { applyThinking, extractThinking, stripThinkingSuffix, validateThinkingIntent } from "../translator/concerns/thinkingUnified.js";
 import { FORMATS } from "../translator/formats.js";
 import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/formats/claude.js";
@@ -221,7 +222,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Native passthrough: CLI tool and provider are the same ecosystem
   // Skip all translation/normalization — only model and Bearer are swapped
-  const passthrough = preserveFableHistory || isNativePassthrough(clientTool, provider)
+  const passthrough = (provider === "vertex" && sourceFormat === FORMATS.VERTEX && studioVertexPreset(model))
+    || preserveFableHistory || isNativePassthrough(clientTool, provider)
     || (["openai", "codex"].includes(provider) && sourceFormat === FORMATS.OPENAI_RESPONSES && targetFormat === FORMATS.OPENAI_RESPONSES);
 
   // Expose raw client headers to translators/executors for session-id resolution

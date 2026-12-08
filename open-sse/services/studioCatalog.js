@@ -19,9 +19,10 @@ export function studioModelCatalog(models, { anthropic = false, claudeFast = fal
     if (anthropic && provider !== "claude") return [];
     const pooled = provider === "codex" && isOpenaiPoolEnabled();
     const base = id.slice(id.indexOf("/") + 1);
-    const source = available.get(id) || (pooled ? available.get(`openai/${base}`) : null);
+    const source = available.get(id) || (provider === "vertex" ? available.get(`vertex/${base}`) : null) || (pooled ? available.get(`openai/${base}`) : null);
     if (!source) return [];
     const entry = { ...source, name, display_name: name };
+    if (provider === "vertex") entry.id = id;
     if (provider === "lithosai") {
       return [{ ...entry, context_length: LITHOS_KIMI_CAPABILITIES.contextWindow,
         capabilities: { ...entry.capabilities, ...LITHOS_KIMI_CAPABILITIES,

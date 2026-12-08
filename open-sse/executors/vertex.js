@@ -1,3 +1,5 @@
+import { studioVertexPreset } from "../config/studioGemini.js";
+import { getWorkstationVertexToken } from "../services/studioVertexAdc.js";
 import { BaseExecutor } from "./base.js";
 import { PROVIDERS } from "../config/providers.js";
 import { getModelMeta } from "../config/providerModels.js";
@@ -137,6 +139,34 @@ export class VertexExecutor extends BaseExecutor {
   }
 
   async execute({ model, body, stream, credentials, signal, log, proxyOptions = null }) {
+    const preset = this.provider === "vertex" ? studioVertexPreset(model) : null;
+    if (preset) {
+      model = preset.upstreamModel;
+      const { model: internalModel, stream: internalStream, ...native } = body;
+      const generationConfig = { ...native.generationConfig };
+      const { thinkingBudget, ...thinking } = generationConfig.thinkingConfig ?? {};
+      generationConfig.thinkingConfig = { ...thinking, thinkingLevel: preset.thinkingLevel };
+      body = { ...native, generationConfig };
+    }
+    if (this.provider === "vertex" && credentials?.providerSpecificData?.studioWorkstationAdc === true) {
+      const { projectId, location } = credentials.providerSpecificData;
+      if (location !== "global") throw new Error("Invalid Studio Vertex location");
+      const send = async (rejectedToken) => {
+        const token = await getWorkstationVertexToken(projectId, rejectedToken);
+        const local = { ...credentials, apiKey: "", accessToken: token };
+        const url = this.buildUrl(model, stream, 0, local);
+        const headers = { ...this.buildHeaders(local, stream), "x-goog-user-project": projectId };
+        // The workstation identity is scoped to the Google Cloud endpoint.
+        const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal });
+        return { response, url, token };
+      };
+      let result = await send();
+      if (result.response.status === 401 && !signal?.aborted) {
+        await result.response.body?.cancel();
+        result = await send(result.token);
+      }
+      return { response: result.response, url: result.url, headers: { "x-goog-user-project": projectId }, transformedBody: body };
+    }
     const saJson = parseVertexSaJson(credentials?.apiKey);
     const adcJson = parseVertexAdcJson(credentials?.apiKey);
 

@@ -1,3 +1,5 @@
+import { studioVertexPreset } from "../config/studioGemini.js";
+
 // Format identifiers
 export const FORMATS = {
   OPENAI: "openai",
@@ -20,6 +22,9 @@ export const FORMATS = {
  * Returns null to fall back to body-based detection.
  */
 export function detectFormatByEndpoint(pathname, body) {
+  if (pathname.startsWith("/v1beta/models/") && Array.isArray(body?.contents)
+    && body?.model?.startsWith?.("vx/") && studioVertexPreset(body.model.slice(3))) return FORMATS.VERTEX;
+
   // /v1/responses is always openai-responses
   if (pathname.includes("/v1/responses")) return FORMATS.OPENAI_RESPONSES;
 

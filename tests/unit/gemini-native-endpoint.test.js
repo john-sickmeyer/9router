@@ -82,7 +82,8 @@ describe("Gemini native v1beta endpoint", () => {
   it("lists active Studio Gemini preset formats with both native chat methods", async () => {
     const { models } = await (await GET()).json();
     for (const id of ["gemini-4-carbon-low", "gemini-4-neon-xhigh", "gemini-4-hydrogen-high"]) {
-      const entry = models.find(model => model.name === "models/ag/" + id);
+      expect(models.some(model => model.name === "models/ag/" + id)).toBe(false);
+      const entry = models.find(model => model.name === "models/vx/" + id);
       expect(entry?.supportedGenerationMethods).toEqual(["generateContent", "streamGenerateContent"]);
     }
   });

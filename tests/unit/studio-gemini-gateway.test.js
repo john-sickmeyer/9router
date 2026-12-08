@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { STUDIO_GEMINI_MODELS, googleStudioRoute } from "../../open-sse/config/studioGemini.js";
 import { handleStudioGemini } from "../../open-sse/services/geminiNativeGateway.js";
 import { studioModelCatalog } from "../../open-sse/services/studioCatalog.js";
-const model = "ag/gemini-4-hydrogen-high";
+const model = "vx/gemini-4-hydrogen-high";
 const req = () => new Request("http://router/v1beta/models/ag/gemini-4-hydrogen-high:generateContent?key=test", { method: "POST" });
 const parts = [{ thoughtSignature: "test-signature", functionCall: { name: "read_fixture", args: { path: "fixture.txt" } } }];
 const response = { candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }], usageMetadata: { totalTokenCount: 19 } };
@@ -17,7 +17,9 @@ describe("Studio Gemini native gateway", () => {
     expect(studioModelCatalog(rows, { anthropic: true })).toHaveLength(0);
     expect(googleStudioRoute(["gemini", "gemini-4-hydrogen-high:generateContent"])).toBeNull();
     expect(googleStudioRoute(["ag", "gemini-3.1-flash-image:generateContent"])).toBeNull();
-    expect(googleStudioRoute(["antigravity", "gemini-4-carbon-medium:generateContent"]).model).toBe("ag/gemini-4-carbon-medium");
+    expect(googleStudioRoute(["antigravity", "gemini-4-carbon-medium:generateContent"]).model).toBe("vx/gemini-4-carbon-medium");
+    expect(googleStudioRoute(["vx","gemini-4-carbon-xhigh:generateContent"])).toBeNull();
+    expect(studioModelCatalog(rows.map(r=>({...r,id:r.id.replace("vx/","vertex/")}))).map(r=>r.id)).toEqual(rows.map(r=>r.id));
   });
   it("uses ordinary 9Router admission and preserves history, tools, images and usage", async () => {
     const native = { systemInstruction: { parts: [{ text: "inspect" }] }, contents: [
@@ -28,8 +30,8 @@ describe("Studio Gemini native gateway", () => {
       expect(forwarded.url).not.toContain("key=");
       expect(forwarded.headers.get("authorization")).toBe("Bearer test");
       expect(forwarded.headers.get("accept")).toBe("application/json");
-      expect(await forwarded.json()).toEqual({ model, userAgent: "antigravity", request: native });
-      return Response.json({ response, traceId: "internal" });
+      expect(await forwarded.json()).toEqual({ ...native, model, stream:false });
+      return Response.json(response);
     });
     const out = await handleStudioGemini(req(), native, { model, action: "generateContent" }, handle);
     expect(await out.json()).toEqual(response); expect(handle).toHaveBeenCalledTimes(1);
@@ -39,15 +41,15 @@ describe("Studio Gemini native gateway", () => {
     const native = { tools: [{ functionDeclarations: [{name:"read_file",parametersJsonSchema:schema},{name:"test",parameters_json_schema:schema}] }] };
     await handleStudioGemini(req(), native, {model,action:"generateContent"}, async forwarded => {
       const body = await forwarded.json();
-      expect(body.request.tools[0].functionDeclarations).toEqual([{name:"read_file",parameters:schema},{name:"test",parameters:schema}]);
-      return Response.json({response});
+      expect(body.tools[0].functionDeclarations).toEqual(native.tools[0].functionDeclarations);
+      return Response.json(response);
     });
     expect(native.tools[0].functionDeclarations[0]).toHaveProperty("parametersJsonSchema");
   });
 
   it("preserves signed calls and usage across split SSE chunks and multibyte text", async () => {
     const encoder = new TextEncoder();
-    const data = encoder.encode(': ping\r\n\r\ndata: '+JSON.stringify({ response })+'\r\n\r\ndata: '+JSON.stringify({response:{candidates:[{content:{parts:[{text:"éclair"}]}}]}})+'\n\ndata: {"response":{}}\n\ndata: {}\n\ndata: [DONE]\n\n');
+    const data = encoder.encode(': ping\r\n\r\ndata: '+JSON.stringify(response)+'\r\n\r\ndata: '+JSON.stringify({candidates:[{content:{parts:[{text:"éclair"}]}}]})+'\n\ndata: {}\n\ndata: [DONE]\n\n');
     const upstream = new ReadableStream({ start(controller) {
       for (let i=0; i<data.length; i+=3) controller.enqueue(data.slice(i,i+3));
       controller.close();

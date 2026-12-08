@@ -12,7 +12,7 @@ CLAUDE = ['claude-opus-5-5', 'claude-fable-5-2']
 SPEEDS = ['standard', 'fast', 'ultrafast']
 EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 KIMI = ['moonshot/kimi-k3.1-pro', 'moonshot/kimi-k3.1-pro-highspeed']
-GEMINI = [f"ag/gemini-4-{family}-{level}" for family in ("carbon", "hydrogen", "neon")
+GEMINI = [f"vx/gemini-4-{family}-{level}" for family in ("carbon", "hydrogen", "neon")
           for level in (("low", "medium", "high") if family == "carbon" else ("low", "medium", "high", "xhigh"))]
 LITHOS_KIMI = 'lithosai/kimi-k3.1-pro-ultra'
 

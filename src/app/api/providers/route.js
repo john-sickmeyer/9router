@@ -1,3 +1,4 @@
+import { validateWorkstationVertexProject } from "open-sse/services/studioVertexAdc.js";
 import { NextResponse } from "next/server";
 import {
   getProviderConnections,
@@ -117,6 +118,14 @@ export async function POST(request) {
     // Bedrock's `profile`, where the credential lives in the local AWS config and there is no
     // key to paste. Without this, following such a provider's own setup notice returns 400.
     const apiKeySubstitute = AI_PROVIDERS[provider]?.apiKeyOptionalWith;
+    if (provider === "vertex" && body.providerSpecificData?.studioWorkstationAdc) {
+      const data = body.providerSpecificData;
+      if (data.studioWorkstationAdc !== true || apiKey || data.location !== "global") {
+        return NextResponse.json({ error: "Workstation Vertex requires a global project and no pasted key" }, { status: 400 });
+      }
+      try { await validateWorkstationVertexProject(data.projectId); }
+      catch (error) { return NextResponse.json({ error: error.message }, { status: 400 }); }
+    }
     const hasApiKeySubstitute = !!(apiKeySubstitute && body.providerSpecificData?.[apiKeySubstitute]);
     if (!apiKey && provider !== "ollama-local" && !hasApiKeySubstitute) {
       return NextResponse.json({ error: `${isWebCookieProvider ? "Cookie value" : "API Key"} is required` }, { status: 400 });

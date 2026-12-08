@@ -1,7 +1,6 @@
-// The Google connection and its executor use a Cloud Code envelope. Keep all
-// native contents, including signed tool calls, intact across both directions.
+// Preserve the native Vertex response and signed tool history.
 function unwrap(value) {
-  const native = value?.response ?? value;
+  const native = value;
   if (!native || (!Array.isArray(native.candidates) && !native.promptFeedback && !native.usageMetadata && !native.error)) {
     throw new Error("Invalid Gemini gateway response");
   }
@@ -18,8 +17,7 @@ function unwrapEvents(body) {
     const data = fields.join("\n");
     if (!data || data.trim() === "[DONE]") return;
     const value = JSON.parse(data);
-    // Cloud Code can end a stream with an empty response heartbeat.
-    const payload = value?.response ?? value;
+    const payload = value;
     if (payload && typeof payload === "object" && Object.keys(payload).length === 0) return;
     out.enqueue(encoder.encode(`data: ${JSON.stringify(unwrap(value))}\n\n`));
   };
@@ -43,20 +41,6 @@ function unwrapEvents(body) {
   }));
 }
 
-// The CLI uses JSON Schema for function parameters. The Google executor
-// normalizes the protobuf "parameters" field and would otherwise send both.
-function normalizeToolSchemas(native) {
-  if (!Array.isArray(native.tools)) return native;
-  return { ...native, tools: native.tools.map(group => {
-    if (!Array.isArray(group.functionDeclarations)) return group;
-    return { ...group, functionDeclarations: group.functionDeclarations.map(fn => {
-      if (!fn.parametersJsonSchema && !fn.parameters_json_schema) return fn;
-      const { parametersJsonSchema, parameters_json_schema, ...rest } = fn;
-      return { ...rest, parameters: rest.parameters ?? parametersJsonSchema ?? parameters_json_schema };
-    }) };
-  }) };
-}
-
 export async function handleStudioGemini(request, native, route, handleChat) {
   const stream = route.action === "streamGenerateContent";
   if (!stream && route.action !== "generateContent") {
@@ -74,7 +58,7 @@ export async function handleStudioGemini(request, native, route, handleChat) {
   headers.set("accept", stream ? "text/event-stream" : "application/json");
   const response = await handleChat(new Request(url, {
     method: "POST", headers, signal: request.signal,
-    body: JSON.stringify({ model: route.model, userAgent: "antigravity", request: normalizeToolSchemas(native) }),
+    body: JSON.stringify({ ...native, model: route.model, stream }),
   }));
   if (!response.ok) return response;
   const resultHeaders = new Headers(response.headers);
