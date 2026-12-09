@@ -1,5 +1,5 @@
 import { connectionSupportsControls, controlLockKey } from "open-sse/services/studioControls.js";
-import { getClaudeExtraUsageAccounts, isStudioCuratedCatalogEnabled, standardFableExtraAccount, STANDARD_FABLE_EXTRA_LOCK } from "open-sse/config/studioControls.js";
+import { getClaudeExtraUsageAccounts, isStudioCuratedCatalogEnabled, standardFableExtraAccounts, STANDARD_FABLE_EXTRA_LOCK } from "open-sse/config/studioControls.js";
 import { isFableCreditModel } from "open-sse/services/claudeCredits.js";
 import { admitClaudeCreditAttempt, assignClaudeCreditSession, eligibleClaudeCreditKeys, settleClaudeCreditSession } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { openaiOffline } from "@/lib/studio/openaiAvailability.js";
@@ -51,7 +51,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
   const fast = claude && options.requestControls?.tier === "priority";
   const claudeSettings = claude && (isStudioCuratedCatalogEnabled() || fast) ? await getSettings() : null;
   const claudePool = claudeSettings ? await prepareClaudePool(model, fast, getClaudeExtraUsageAccounts(claudeSettings),
-    excludeSet, standardFableExtraAccount(claudeSettings, model)) : null;
+    excludeSet, standardFableExtraAccounts(claudeSettings, model)) : null;
   const creditCooldowns = options.claudeCreditsOnly ? new Map() : null;
   // Quota HTTP reads run outside the shared selection mutex.
   if (resolveProviderId(provider) === "codex") {
@@ -132,8 +132,9 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     }
     // A dashboard edit may have completed while provider usage was being read.
     const policySettings = claudePool ? await getSettings() : null;
-    const standardBinding = !fast && standardFableExtraAccount(policySettings, model);
-    const accountLockKey = c => c.id === standardBinding?.connectionId ? STANDARD_FABLE_EXTRA_LOCK : lockKey;
+    const standardBindings = new Map((fast ? [] : standardFableExtraAccounts(policySettings, model))
+      .map(account => [account.connectionId, account.accountUuid]));
+    const accountLockKey = c => standardBindings.has(c.id) ? STANDARD_FABLE_EXTRA_LOCK : lockKey;
     const isLocked = c => creditCooldowns?.has(c.id) || isModelLockActive(c, model) || isModelLockActive(c, accountLockKey(c));
     const currentBindings = claudePool ? new Map(getClaudeExtraUsageAccounts(policySettings)
       .map(a => [a.connectionId, a.accountUuid])) : null;
@@ -156,8 +157,8 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       if (openaiOffline(c)) return false;
       if (excludeSet.has(c.id)) return false;
       const decision = claudePool?.get(c.id);
-      const standardExtra = c.id === standardBinding?.connectionId;
-      const boundUuid = standardExtra ? standardBinding.accountUuid : currentBindings?.get(c.id);
+      const standardExtra = standardBindings.has(c.id);
+      const boundUuid = standardBindings.get(c.id) ?? currentBindings?.get(c.id);
       if (claudePool && (c.isActive === false || c.authType !== "oauth" || !decision
         || decision.loginAt !== c.providerSpecificData?.claudeReauthorizedAt
         || (!fast && !standardExtra && currentBindings.has(c.id))
@@ -179,8 +180,14 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
       return true;
     });
 
-    if (standardBinding && availableConnections.some(c => c.id !== standardBinding.connectionId)) {
-      availableConnections = availableConnections.filter(c => c.id !== standardBinding.connectionId);
+    if (standardBindings.size && availableConnections.length) {
+      const included = availableConnections.filter(c => !standardBindings.has(c.id));
+      if (included.length) availableConnections = included;
+      else {
+        // Try the first eligible paid account, even when the previous turn used the backup.
+        const first = [...standardBindings.keys()].find(id => availableConnections.some(c => c.id === id));
+        availableConnections = availableConnections.filter(c => c.id === first);
+      }
     }
     let reserve;
     if (providerId === "codex" && reserveEnabled() && !options.ultrafastEnrollOnly && availableConnections.length) {

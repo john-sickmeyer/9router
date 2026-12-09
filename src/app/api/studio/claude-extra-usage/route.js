@@ -12,7 +12,7 @@ export async function PUT(request) {
   }
   const { connectionId, enabled } = body;
   const mode = body.mode ?? "fast";
-  if (!["fast", "fable-standard", "fable-included"].includes(mode)) return Response.json({ error: "Unknown Claude routing mode." }, { status: 400 });
+  if (!["fast", "fable-standard", "fable-standard-backup", "fable-included"].includes(mode)) return Response.json({ error: "Unknown Claude routing mode." }, { status: 400 });
   let binding;
   if (enabled) {
     const connection = await getProviderConnectionById(connectionId);
@@ -36,6 +36,7 @@ export async function PUT(request) {
     }
   }
   // Migrate the verified legacy binding on first edit. Independent toggles are atomic.
+  let conflict;
   await updateSettings(current => {
     if (mode === "fable-included") {
       if (!enabled && current.studioClaudeFableIncludedAccount?.connectionId !== connectionId) return {};
@@ -43,11 +44,23 @@ export async function PUT(request) {
     }
     if (mode === "fable-standard") {
       if (!enabled && current.studioClaudeFableStandardExtraUsageAccount?.connectionId !== connectionId) return {};
-      return { studioClaudeFableStandardExtraUsageAccount: binding || null };
+      const clearBackup = !enabled || current.studioClaudeFableStandardExtraUsageBackup?.connectionId === connectionId;
+      return { studioClaudeFableStandardExtraUsageAccount: binding || null,
+        ...(clearBackup && { studioClaudeFableStandardExtraUsageBackup: null }) };
+    }
+    if (mode === "fable-standard-backup") {
+      const primary = current.studioClaudeFableStandardExtraUsageAccount;
+      if (enabled && (!primary?.accountUuid || !primary.connectionId || primary.connectionId === connectionId)) {
+        conflict = "Choose a different primary Standard Fable Extra Usage account first.";
+        return {};
+      }
+      if (!enabled && current.studioClaudeFableStandardExtraUsageBackup?.connectionId !== connectionId) return {};
+      return { studioClaudeFableStandardExtraUsageBackup: binding || null };
     }
     const accounts = getClaudeExtraUsageAccounts(current).filter(a => a.connectionId !== connectionId);
     if (binding) accounts.push(binding);
     return { studioClaudeExtraUsageAccounts: accounts };
   });
+  if (conflict) return Response.json({ error: conflict }, { status: 409 });
   return Response.json({ connectionId, enabled });
 }

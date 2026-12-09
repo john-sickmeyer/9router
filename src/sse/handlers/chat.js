@@ -6,7 +6,7 @@ import { OPENAI_POOL_PROVIDER, OPENAI_ELIGIBILITY_RECHECK_MS } from "open-sse/co
 import { pooledConversationError } from "open-sse/services/openaiPlatform.js";
 import { noteOpenaiRefusal } from "@/lib/studio/openaiAvailability.js";
 import { apiSessionKey, OPENAI_SESSION_SCOPE, settleApiSession } from "@/lib/db/repos/apiSessionRepo.js";
-import { getClaudeExtraUsageAccounts, isStudioCuratedCatalogEnabled, standardFableExtraAccount, STANDARD_FABLE_EXTRA_LOCK } from "open-sse/config/studioControls.js";
+import { getClaudeExtraUsageAccounts, isStudioCuratedCatalogEnabled, standardFableExtraAccounts, STANDARD_FABLE_EXTRA_LOCK } from "open-sse/config/studioControls.js";
 import { routeClaudeCredits, claudeCreditFailure, canUseClaudeCredits, isFableCreditModel } from "open-sse/services/claudeCredits.js";
 import { claudeCreditSessionKey, confirmClaudeCreditTrial, hasClaudeCreditLinks, noteClaudeCreditCapacity, settleClaudeCreditSession, suspendClaudeCredits } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { routeOpenaiPool } from "../services/openaiPool.js";
@@ -366,7 +366,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     if (credentials?.retrySelection) continue;
     if ((subscriptionRoute || fast) && (!credentials || credentials.noEligibleControls || credentials.allRateLimited)) {
       const message = fast ? "No selected Claude Fast account has available Extra Usage."
-        : standardFableExtraAccount(controlSettings, model) ? "No Claude OAuth account has available included capacity or authorized Fable Extra Usage."
+        : standardFableExtraAccounts(controlSettings, model).length ? "No Claude OAuth account has available included capacity or authorized Fable Extra Usage."
         : "No Claude OAuth account has available included capacity for this model.";
       const headers = { "x-9router-route-policy": fast ? "claude-fast-extra-usage" : "claude-included-oauth",
         "x-9router-request-id": controlRequestId };

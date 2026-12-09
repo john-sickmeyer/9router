@@ -9,6 +9,7 @@ export default function StudioClaudeExtraUsage({ accounts, reload }) {
 
   const includedAccount = accounts.find(account => account.preferredIncludedFable);
   const standardAccount = accounts.find(account => account.standardFable);
+  const backupAccount = accounts.find(account => account.standardFableBackup);
   async function update(account, enabled, mode = "fast") {
     setSaving(account.id);
     setMessage("");
@@ -33,12 +34,12 @@ export default function StudioClaudeExtraUsage({ accounts, reload }) {
           if (next || includedAccount) update(next || includedAccount, Boolean(next), "fable-included");
         }}>
         <option value="">Use the normal account order</option>
-        {accounts.filter(account => account.preferredIncludedFable || (account.active && !account.selected && !account.standardFable)).map(account =>
+        {accounts.filter(account => account.preferredIncludedFable || (account.active && !account.selected && !account.standardFable && !account.standardFableBackup)).map(account =>
           <option key={account.id} value={account.id}>{account.name}</option>)}
       </select>
     </label>
     <p className="text-sm text-text-muted">If the preferred account cannot serve a request, 9Router tries the other eligible included accounts.</p>
-    <label className="block">Standard Fable 5.2 Extra Usage fallback
+    <label className="block">Primary Extra Usage account for standard Fable 5.2
       <select className="block mt-1" value={standardAccount?.id || ""} disabled={saving !== null}
         onChange={event => {
           const next = accounts.find(account => account.id === event.target.value);
@@ -49,7 +50,18 @@ export default function StudioClaudeExtraUsage({ accounts, reload }) {
           <option key={account.id} value={account.id}>{account.name}</option>)}
       </select>
     </label>
-    <p className="text-sm text-text-muted">When included capacity runs out, Standard Fable 5.2 can use the selected account’s funded Extra Usage.</p>
+    {standardAccount && <label className="block">Backup Extra Usage account for standard Fable 5.2
+      <select className="block mt-1" value={backupAccount?.id || ""} disabled={saving !== null}
+        onChange={event => {
+          const next = accounts.find(account => account.id === event.target.value);
+          if (next || backupAccount) update(next || backupAccount, Boolean(next), "fable-standard-backup");
+        }}>
+        <option value="">No backup</option>
+        {accounts.filter(account => !account.standardFable && (account.active || account.standardFableBackup)).map(account =>
+          <option key={account.id} value={account.id}>{account.name}</option>)}
+      </select>
+    </label>}
+    <p className="text-sm text-text-muted">Standard Fable 5.2 tries included capacity first. If the primary Extra Usage account cannot serve a request, 9Router tries the funded backup.</p>
     <p className="text-sm">Fast accounts</p>
     <div className="grid gap-2 sm:grid-cols-2">
       {accounts.map(account => <label key={account.id} className="flex items-center gap-2 break-all">

@@ -1,4 +1,4 @@
-import { STANDARD_FABLE_MODEL } from "../config/studioControls.js";
+import { STANDARD_FABLE_MODEL, standardFableExtraAccounts } from "../config/studioControls.js";
 
 export class ClaudeAdmissionError extends Error {}
 
@@ -19,7 +19,8 @@ export function hasIncludedClaudeUsage(usage, model) {
 
 export function hasClaudeExtraUsage(usage) {
   const extra = usage?.extraUsage;
-  if (usage?.stale || extra?.is_enabled !== true) return false;
+  if (usage?.stale || extra?.is_enabled !== true || extra.spend_limit_reached === true
+    || extra.credits_can_pay === "no" || extra.credits_can_pay === false) return false;
   return extra.monthly_limit === null || (Number.isFinite(extra.monthly_limit)
     && Number.isFinite(extra.used_credits) && extra.used_credits >= 0 && extra.used_credits < extra.monthly_limit);
 }
@@ -29,7 +30,7 @@ export function hasClaudeExtraUsage(usage) {
 export function preferredIncludedFableConnection(settings, eligible, model, fast) {
   const binding = settings?.studioClaudeFableIncludedAccount;
   if (fast || model !== STANDARD_FABLE_MODEL || !binding?.connectionId || !binding.accountUuid
-    || settings.studioClaudeFableStandardExtraUsageAccount?.connectionId === binding.connectionId) return null;
+    || standardFableExtraAccounts(settings, model).some(account => account.connectionId === binding.connectionId)) return null;
   return eligible.find(c => c.provider === "claude" && c.authType === "oauth"
     && c.id === binding.connectionId && (c.providerSpecificData?.claudeAccountId
       ? c.providerSpecificData.claudeAccountId === binding.accountUuid

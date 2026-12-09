@@ -24,9 +24,12 @@ export const CODEX_EFFORTS = {
 export const CLAUDE_FAST_MODELS = new Set(["claude-opus-5-5", "claude-fable-5-2"]);
 export const STANDARD_FABLE_MODEL = "claude-fable-5-2";
 export const STANDARD_FABLE_EXTRA_LOCK = STANDARD_FABLE_MODEL + "@standard-extra-usage";
-export function standardFableExtraAccount(settings, model) {
-  const account = settings?.studioClaudeFableStandardExtraUsageAccount;
-  return model === STANDARD_FABLE_MODEL && account?.connectionId && account.accountUuid ? account : null;
+export function standardFableExtraAccounts(settings, model) {
+  const primary = settings?.studioClaudeFableStandardExtraUsageAccount;
+  if (model !== STANDARD_FABLE_MODEL || !primary?.connectionId || !primary.accountUuid) return [];
+  const backup = settings?.studioClaudeFableStandardExtraUsageBackup;
+  return backup?.connectionId && backup.accountUuid && backup.connectionId !== primary.connectionId
+    ? [primary, backup] : [primary];
 }
 // An explicit empty selection supersedes the legacy single-account binding.
 export function getClaudeExtraUsageAccounts(settings) {

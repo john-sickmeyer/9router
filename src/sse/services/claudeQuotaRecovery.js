@@ -102,13 +102,14 @@ async function lookupClaudeQuota(connection, force) {
 
 // Evaluate outside the shared selection mutex. Unknown billing state skips only
 // the affected connection. Reuse the provider's per-token cached usage reads.
-export async function prepareClaudePool(model, fast, bindings, excluded, standardBinding = null) {
+export async function prepareClaudePool(model, fast, bindings, excluded, standardBindings = []) {
   const approved = new Map(bindings.map(binding => [binding.connectionId, binding]));
+  const standard = new Map(standardBindings.map(binding => [binding.connectionId, binding]));
   const decisions = new Map();
   const connections = await getProviderConnections({ provider: "claude", isActive: true });
   await Promise.all(connections.filter(c => c.isActive !== false && c.authType === "oauth" && c.accessToken
-    && !excluded.has(c.id) && (approved.has(c.id) === fast || (!fast && c.id === standardBinding?.connectionId))).map(async connection => {
-    const binding = fast ? approved.get(connection.id) : (connection.id === standardBinding?.connectionId ? standardBinding : null);
+    && !excluded.has(c.id) && (fast ? approved.has(c.id) : !approved.has(c.id) || standard.has(c.id))).map(async connection => {
+    const binding = (fast ? approved : standard).get(connection.id) || null;
     const locks = activeLocks(connection);
     const usage = locks.length && (fast || !binding) ? await refreshClaudeQuota(connection) : await lookupClaudeQuota(connection, false);
     if (binding ? !hasClaudeExtraUsage(usage) : !hasIncludedClaudeUsage(usage, model)) return;

@@ -14,7 +14,7 @@ vi.mock("@/lib/db/repos/claudeCreditsRepo.js", async importOriginal => ({
 }));
 vi.mock("../../open-sse/services/usage/claude.js", () => ({ getClaudeUsage: async token => fx.usageByToken?.[token] || fx.usage }));
 vi.mock("@/lib/localDb", () => ({
-  getSettings: async () => ({ requireApiKey: false, providerThinking: { codex: { mode: "low" } }, studioClaudeFastAccount: fx.fastAccount, studioClaudeFableConnectionId: fx.oldPin, studioClaudeFableStandardExtraUsageAccount: fx.standardFable, ...(fx.fastAccounts && { studioClaudeExtraUsageAccounts: fx.fastAccounts }) }),
+  getSettings: async () => ({ requireApiKey: false, providerThinking: { codex: { mode: "low" } }, studioClaudeFastAccount: fx.fastAccount, studioClaudeFableConnectionId: fx.oldPin, studioClaudeFableStandardExtraUsageAccount: fx.standardFable, studioClaudeFableStandardExtraUsageBackup: fx.standardBackup, ...(fx.fastAccounts && { studioClaudeExtraUsageAccounts: fx.fastAccounts }) }),
   getProviderConnections: async (filter = {}) => fx.accounts.filter(c => !filter.provider || c.provider === filter.provider),
   getProviderConnectionById: async id => fx.accounts.find(c => c.id === id),
   updateProviderConnection: async (id, fields) => Object.assign(fx.accounts.find(c => c.id === id), fields),
@@ -37,6 +37,10 @@ vi.mock("../../open-sse/executors/index.js", async () => {
     const body = isClaude ? args.body : new CodexExecutor().transformRequest(args.model, args.body, true, args.credentials);
     assertOutboundControls(body, args.credentials.studioControls);
     fx.sent.push({ account: args.credentials.connectionId, body: structuredClone(body) });
+    if (fx.standardRefusal && args.credentials.connectionId === "primary") {
+      const type = { 402: "billing_error", 429: "rate_limit_error", 503: "overloaded_error" }[fx.standardRefusal];
+      return { transformedBody: body, response: Response.json({ error: { type, message: type } }, { status: fx.standardRefusal }) };
+    }
     if (fx.fastRefusal && args.credentials.connectionId === "fastA") return { transformedBody: body,
       response: Response.json({ error: { type: "invalid_request_error", message: "Extra usage is disabled" } }, { status: 400 }) };
     if (fx.creditRefusal && args.credentials.connectionId === "grant-key") return { transformedBody: body,
@@ -53,6 +57,7 @@ beforeEach(() => {
   fx.sent = []; fx.events = []; fx.failFirst = false; fx.reportedTier = null; fx.usage = null;
   fx.realCodex = false; fx.creditLinked = false; fx.creditRefusal = false; fx.creditBlocked = false;
   fx.fastRefusal = false; fx.fastAccount = null; fx.fastAccounts = null; fx.usageByToken = null; fx.oldPin = null; fx.standardFable = null;
+  fx.standardBackup = null; fx.standardRefusal = null;
   fx.accounts = ["one", "two"].map(id => ({ id, provider: "codex", isActive: true, accessToken: "fixture" }));
 });
 
@@ -350,6 +355,42 @@ describe("Studio client-to-provider pipeline", () => {
       fx.usageByToken.paid = { ...funded, extraUsage: { ...funded.extraUsage, used_credits: 100 } };
       expect((await send(model)).status).toBe(503);
       expect(fx.sent).toHaveLength(2);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each([402, 429, 503])("retries regular Fable on the verified backup after a primary HTTP %i", async status => {
+    vi.stubEnv("STUDIO_CURATED_CATALOG", "1");
+    try {
+      const model = "claude-fable-5-2";
+      const paid = { is_enabled: true, monthly_limit: 100, used_credits: 30, credits_can_pay: "yes" };
+      const usage = { extraUsage: paid, quotas: { "weekly fable (7d)": { remainingPercentage: 0 } } };
+      fx.accounts = ["other", "backup", "primary"].map(id => ({ id, provider: "claude", authType: "oauth", isActive: true, accessToken: id }));
+      fx.standardFable = { connectionId: "primary", accountUuid: "uuid-primary" };
+      fx.standardBackup = { connectionId: "backup", accountUuid: "uuid-backup" };
+      fx.fastAccounts = [fx.standardFable, fx.standardBackup];
+      fx.usageByToken = { primary: usage, backup: usage, other: usage };
+      const send = () => handleChat(new Request("http://localhost/v1/messages", { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ model, max_tokens: 12,
+          messages: [{ role: "user", content: "Hi" }] }) }));
+      fx.standardRefusal = status;
+      const response = await send();
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-9router-route-policy")).toBe("claude-standard-extra-usage");
+      expect(fx.sent.map(attempt => attempt.account)).toEqual(["primary", "backup"]);
+      expect(fx.sent.every(attempt => attempt.body.speed === undefined)).toBe(true);
+
+      delete fx.accounts[2]["modelLock_" + model + "@standard-extra-usage"];
+      fx.standardRefusal = null;
+      fx.sent = [];
+      fx.usageByToken.primary = { ...usage, extraUsage: { ...paid, used_credits: paid.monthly_limit } };
+      expect((await send()).status).toBe(200);
+      expect(fx.sent.map(attempt => attempt.account)).toEqual(["backup"]);
+      fx.usageByToken.backup = { ...usage, extraUsage: { ...paid, credits_can_pay: "no" } };
+      expect((await send()).status).toBe(503);
+      expect(fx.sent).toHaveLength(1);
+      fx.usageByToken.primary = usage;
+      expect((await send()).status).toBe(200);
+      expect(fx.sent.map(attempt => attempt.account)).toEqual(["backup", "primary"]);
     } finally { vi.unstubAllEnvs(); }
   });
 

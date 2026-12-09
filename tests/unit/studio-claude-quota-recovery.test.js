@@ -273,6 +273,30 @@ describe("Claude quota reset recovery", () => {
   });
 });
 
+describe("standard Fable Extra Usage account settings", () => {
+  it("verifies the backup identity and clears the backup when the primary is removed", async () => {
+    const route = await import("../../src/app/api/studio/claude-extra-usage/route.js");
+    const primary = await account({ providerSpecificData: { claudeAccountId: "primary-id" } });
+    const backup = await account({ providerSpecificData: { claudeAccountId: "backup-id" } });
+    const edit = (connection, enabled, mode) => route.PUT(new Request("http://localhost/api/studio/claude-extra-usage", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ connectionId: connection.id, enabled, mode }),
+    }));
+    const profile = uuid => network.fetch.mockImplementation(async () => Response.json({ account: { uuid } }));
+    profile("primary-id");
+    expect((await edit(primary, true, "fable-standard")).status).toBe(200);
+    expect((await edit(primary, true, "fable-standard-backup")).status).toBe(409);
+    expect((await edit(backup, true, "fable-standard-backup")).status).toBe(409);
+    profile("backup-id");
+    expect((await edit(backup, true, "fable-standard-backup")).status).toBe(200);
+    expect(await db.getSettings()).toMatchObject({
+      studioClaudeFableStandardExtraUsageAccount: { connectionId: primary.id, accountUuid: "primary-id" },
+      studioClaudeFableStandardExtraUsageBackup: { connectionId: backup.id, accountUuid: "backup-id" },
+    });
+    expect((await edit(primary, false, "fable-standard")).status).toBe(200);
+    expect(await db.getSettings()).toMatchObject({ studioClaudeFableStandardExtraUsageAccount: null, studioClaudeFableStandardExtraUsageBackup: null });
+  });
+});
+
 describe("preferred included account for standard Fable", () => {
   afterEach(async () => {
     await db.updateSettings({ studioClaudeFableIncludedAccount: null, studioClaudeExtraUsageAccounts: [], studioClaudeFableStandardExtraUsageAccount: null });
