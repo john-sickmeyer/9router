@@ -57,16 +57,23 @@ export const MODEL_PRICING = {
   "claude-opus-5-5-high":         { input: 4.00,  output: 20.00, cached: 0.20,  reasoning: 20.00,  cache_creation: 5.00  },
   "claude-opus-5-5-medium":       { input: 4.00,  output: 20.00, cached: 0.20,  reasoning: 20.00,  cache_creation: 5.00  },
   "claude-opus-5-5-low":          { input: 4.00,  output: 20.00, cached: 0.20,  reasoning: 20.00,  cache_creation: 5.00  },
+  "claude-opus-5":                { input: 5.00,  output: 25.00, cached: 0.50,  reasoning: 25.00,  cache_creation: 6.25  },
+  "claude-opus-4-8":              { input: 5.00,  output: 25.00, cached: 0.50,  reasoning: 25.00,  cache_creation: 6.25  },
+  "claude-opus-4-7":              { input: 5.00,  output: 25.00, cached: 0.50,  reasoning: 25.00,  cache_creation: 6.25  },
+  "claude-mythos-5-2":            { input: 8.00,  output: 40.00, cached: 0.20,  reasoning: 40.00,  cache_creation: 10.00 },
+  "claude-mythos-5-1":            { input: 10.00, output: 50.00, cached: 0.25,  reasoning: 50.00,  cache_creation: 12.50 },
+  "claude-mythos-5":              { input: 10.00, output: 50.00, cached: 1.00,  reasoning: 50.00,  cache_creation: 12.50 },
   "claude-fable-5-2":             { input: 8.00,  output: 40.00, cached: 0.20,  reasoning: 40.00,  cache_creation: 10.00 },
-  "claude-fable-5-1":             { input: 10.00, output: 50.00, cached: 1.00,  reasoning: 50.00,  cache_creation: 12.50 },
+  "claude-fable-5-1":             { input: 10.00, output: 50.00, cached: 0.25,  reasoning: 50.00,  cache_creation: 12.50 },
   "claude-fable-5":               { input: 10.00, output: 50.00, cached: 1.00,  reasoning: 50.00,  cache_creation: 12.50 },
-  "claude-haiku-5-5":             { input: 0.10,  output: 0.50,  cached: 0.01,  reasoning: 0.50,   cache_creation: 0.125 },
-  "claude-sonnet-5-5":            { input: 2.00,  output: 10.00, cached: 0.20,  reasoning: 10.00,  cache_creation: 2.50  },
-  "claude-sonnet-5-5-thinking":   { input: 2.00,  output: 10.00, cached: 0.20,  reasoning: 10.00,  cache_creation: 2.50  },
-  "claude-sonnet-5-5-max":        { input: 2.00,  output: 10.00, cached: 0.20,  reasoning: 10.00,  cache_creation: 2.50  },
-  "claude-sonnet-5-5-high":       { input: 2.00,  output: 10.00, cached: 0.20,  reasoning: 10.00,  cache_creation: 2.50  },
-  "claude-sonnet-5-5-medium":     { input: 2.00,  output: 10.00, cached: 0.20,  reasoning: 10.00,  cache_creation: 2.50  },
-  "claude-sonnet-5-5-low":        { input: 2.00,  output: 10.00, cached: 0.20,  reasoning: 10.00,  cache_creation: 2.50  },
+  // Prompts over 100K tokens (cache reads and writes included) bill every rate at 5x.
+  "claude-haiku-5-5":             { input: 0.10,  output: 0.50,  cached: 0.01,  reasoning: 0.50,   cache_creation: 0.125, long_context: { threshold: 100000, input: 0.50, output: 2.50, cached: 0.05, reasoning: 2.50, cache_creation: 0.625 } },
+  "claude-sonnet-5-5":            { input: 2.00,  output: 10.00, cached: 0.10,  reasoning: 10.00,  cache_creation: 2.50  },
+  "claude-sonnet-5-5-thinking":   { input: 2.00,  output: 10.00, cached: 0.10,  reasoning: 10.00,  cache_creation: 2.50  },
+  "claude-sonnet-5-5-max":        { input: 2.00,  output: 10.00, cached: 0.10,  reasoning: 10.00,  cache_creation: 2.50  },
+  "claude-sonnet-5-5-high":       { input: 2.00,  output: 10.00, cached: 0.10,  reasoning: 10.00,  cache_creation: 2.50  },
+  "claude-sonnet-5-5-medium":     { input: 2.00,  output: 10.00, cached: 0.10,  reasoning: 10.00,  cache_creation: 2.50  },
+  "claude-sonnet-5-5-low":        { input: 2.00,  output: 10.00, cached: 0.10,  reasoning: 10.00,  cache_creation: 2.50  },
   "claude-sonnet-5":              { input: 2.00,  output: 10.00, cached: 0.20,  reasoning: 10.00,  cache_creation: 2.50  },
 
   // === OpenAI / GPT ===
@@ -207,7 +214,13 @@ export const MODEL_PRICING = {
  * Keyed by provider alias (cc, cx, gc, gh, ...) or provider id (openai, anthropic, ...).
  */
 const LITHOS_KIMI_PRICING = { input: 6.00, cached: 0.30, output: 30.00, reasoning: 30.00 };
+const minimaxApiPricing = {
+  "MiniMax-M4": { input: 0.80, output: 3.10, cached: 0.05, reasoning: 3.10 },
+};
+
 export const PROVIDER_PRICING = {
+  minimax: minimaxApiPricing,
+  "minimax-cn": minimaxApiPricing,
   lithosai: {
     [LITHOS_KIMI_MODEL.id]: LITHOS_KIMI_PRICING,
     [LITHOS_KIMI_MODEL.upstreamModelId]: LITHOS_KIMI_PRICING,
@@ -507,25 +520,34 @@ export function calculateCostFromTokens(tokens, pricing, context = {}) {
   // are subsets, so subtract both to avoid charging them at the full input rate.
   const nonCachedInput = Math.max(0, inputTokens - cachedTokens - cacheCreationTokens);
 
-  cost += nonCachedInput * (pricing.input / 1000000) * inputMultiplier;
+  // Long-context tier: a request whose cache-inclusive prompt exceeds the
+  // threshold bills every rate at the tier price (e.g. Claude Haiku 5.5 > 100K).
+  const priceTier = pricing.long_context;
+  const rates = priceTier && inputTokens > priceTier.threshold
+    ? { ...pricing, ...priceTier }
+    : pricing;
+
+  cost += nonCachedInput * (rates.input / 1000000) * inputMultiplier;
 
   if (cachedTokens > 0) {
-    cost += cachedTokens * ((pricing.cached ?? pricing.input) / 1000000) * inputMultiplier;
+    cost += cachedTokens * ((rates.cached ?? rates.input) / 1000000) * inputMultiplier;
   }
 
   const outputTokens = tokens.completion_tokens || tokens.output_tokens || 0;
-  cost += outputTokens * (pricing.output / 1000000) * outputMultiplier;
+  cost += outputTokens * (rates.output / 1000000) * outputMultiplier;
 
   const reasoningTokens = tokens.reasoning_tokens || 0;
   // These providers include reasoning_tokens in their reported output count.
   if (reasoningTokens > 0 && !["openai", "codex", "lithosai"].includes(context.provider)) {
-    cost += reasoningTokens * ((pricing.reasoning || pricing.output) / 1000000);
+    cost += reasoningTokens * ((rates.reasoning || rates.output) / 1000000);
   }
 
   if (cacheCreationTokens > 0) {
     const longWrites = context.provider === "openai" ? Math.min(cacheCreationTokens, tokens.cache_creation_12h_tokens || 0) : 0;
-    const writeRate = pricing.cache_creation ?? pricing.input;
+    const writeRate = rates.cache_creation ?? rates.input;
     cost += ((cacheCreationTokens - longWrites) * writeRate + longWrites * writeRate * 2) / 1000000 * inputMultiplier;
+    const oneHour = context.provider === "openai" ? 0 : Math.min(cacheCreationTokens, tokens.cache_creation_1h_input_tokens || 0);
+    cost += oneHour * ((rates.cache_creation_1h ?? rates.input * 2) - writeRate) / 1000000 * inputMultiplier;
   }
 
   return cost;

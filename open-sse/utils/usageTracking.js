@@ -129,6 +129,7 @@ export function normalizeUsage(usage) {
   assignNumber("total_tokens", usage?.total_tokens);
   assignNumber("cache_read_input_tokens", usage?.cache_read_input_tokens);
   assignNumber("cache_creation_input_tokens", usage?.cache_creation_input_tokens);
+  assignNumber("cache_creation_1h_input_tokens", usage?.cache_creation_1h_input_tokens ?? usage?.cache_creation?.ephemeral_1h_input_tokens);
   assignNumber("cached_tokens", usage?.cached_tokens);
   assignNumber("reasoning_tokens", usage?.reasoning_tokens);
 
@@ -205,6 +206,9 @@ export function canonicalizeUsage(usage) {
     cached_tokens: cached,
     cache_creation_input_tokens: cacheCreation,
   };
+  // Anthropic 1-hour cache writes (subset of cache_creation, billed at 2x input).
+  const cacheCreation1h = Math.min(cacheCreation, num(usage.cache_creation_1h_input_tokens ?? usage.cache_creation?.ephemeral_1h_input_tokens));
+  if (cacheCreation1h > 0) result.cache_creation_1h_input_tokens = cacheCreation1h;
   if (reasoning > 0) result.reasoning_tokens = reasoning;
   if (usage.cache_creation_12h_tokens !== undefined) result.cache_creation_12h_tokens = num(usage.cache_creation_12h_tokens);
   return result;
@@ -249,7 +253,8 @@ export function extractUsage(chunk) {
       prompt_tokens: u.input_tokens || 0,
       completion_tokens: u.output_tokens || 0,
       cache_read_input_tokens: u.cache_read_input_tokens,
-      cache_creation_input_tokens: u.cache_creation_input_tokens
+      cache_creation_input_tokens: u.cache_creation_input_tokens,
+      cache_creation_1h_input_tokens: u.cache_creation?.ephemeral_1h_input_tokens
     });
   }
 
@@ -259,7 +264,8 @@ export function extractUsage(chunk) {
       prompt_tokens: chunk.usage.input_tokens || 0,
       completion_tokens: chunk.usage.output_tokens || 0,
       cache_read_input_tokens: chunk.usage.cache_read_input_tokens,
-      cache_creation_input_tokens: chunk.usage.cache_creation_input_tokens
+      cache_creation_input_tokens: chunk.usage.cache_creation_input_tokens,
+      cache_creation_1h_input_tokens: chunk.usage.cache_creation?.ephemeral_1h_input_tokens
     });
   }
 

@@ -1,8 +1,9 @@
 // Ensure proxyFetch is loaded to patch globalThis.fetch
 import "open-sse/index.js";
 
-import { getProviderConnectionById } from "@/lib/localDb";
+import { getProviderConnectionById, updateProviderConnection } from "@/lib/localDb";
 import { consumeClaudeResetGrant } from "open-sse/services/usage.js";
+import { buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { refreshAndUpdateCredentials } from "../route.js";
 import { refreshClaudeQuota } from "@/sse/services/claudeQuotaRecovery.js";

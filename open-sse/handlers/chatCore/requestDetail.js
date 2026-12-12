@@ -39,6 +39,7 @@ export function extractUsageFromResponse(responseBody) {
       cache_creation_input_tokens: responseBody.usage.cache_creation_input_tokens ?? responseBody.usage.input_tokens_details?.cache_write_tokens,
       cache_creation_12h_tokens: responseBody.usage.input_tokens_details?.cache_write_tokens_details?.ttl_12h_tokens,
       reasoning_tokens: responseBody.usage.output_tokens_details?.reasoning_tokens,
+      cache_creation_1h_input_tokens: responseBody.usage.cache_creation?.ephemeral_1h_input_tokens
     };
   }
 
