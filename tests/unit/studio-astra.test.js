@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareAstra, astraQualified } from "../../open-sse/services/astraSpeed.js";
+import { compareAstra, astraQualified, noteAstraRefusal, astraAvailable } from "../../open-sse/services/astraSpeed.js";
 import { speedOwner } from "../../open-sse/services/ultrafastPolicy.js";
 import { resolveControls, applyControls, assertOutboundControls } from "../../open-sse/services/studioControls.js";
 const model="gpt-6.3-astra";
@@ -20,6 +20,19 @@ describe("Astra Fast",()=>{
     }
     expect(compareAstra("openai",s,f,1000).qualifiedUntil).toBe(0);
     expect(compareAstra("openai",s,{...f,reportedTier:"priority"},1000).tierConfirmed).toBe(true);
+  });
+  it("bounds model refusals to the exact account and never rotates accepted turns",()=>{
+    const c={id:"test",provider:"codex",accessToken:"original"};
+    const control={provider:"codex",model,effort:"low"};
+    const refusal={success:false,status:400,upstreamError:{code:"model_not_found"},
+      error:"The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account."};
+    expect(noteAstraRefusal(c,control,{...refusal,fallbackSafe:false},1)).toBe(false);
+    expect(noteAstraRefusal(c,control,{...refusal,success:true},1)).toBe(false);
+    expect(noteAstraRefusal(c,control,refusal,1)).toBe(true);
+    expect(astraAvailable(c,control,2)).toBe(false);
+    expect(astraAvailable(c,{...control,model:"gpt-6.2-sol"},2)).toBe(true);
+    expect(astraAvailable({...c,accessToken:"new"},control,2)).toBe(true);
+    expect(astraAvailable(c,control,1800001)).toBe(true);
   });
   it("protects native and Responses Persistent contracts",()=>{
     for(const provider of ["openai","codex"]){

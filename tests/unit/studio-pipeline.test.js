@@ -37,6 +37,8 @@ vi.mock("../../open-sse/executors/index.js", async () => {
     const body = isClaude ? args.body : new CodexExecutor().transformRequest(args.model, args.body, true, args.credentials);
     assertOutboundControls(body, args.credentials.studioControls);
     fx.sent.push({ account: args.credentials.connectionId, body: structuredClone(body) });
+    if (fx.astraRejection && args.credentials.connectionId === "one") return {
+      transformedBody:body, response:Response.json({ error:fx.astraRejection },{status:400}) };
     if (fx.standardRefusal && args.credentials.connectionId === "primary") {
       const type = { 402: "billing_error", 429: "rate_limit_error", 503: "overloaded_error" }[fx.standardRefusal];
       return { transformedBody: body, response: Response.json({ error: { type, message: type } }, { status: fx.standardRefusal }) };
@@ -54,7 +56,7 @@ vi.mock("../../open-sse/executors/index.js", async () => {
 });
 const { handleChat } = await import("../../src/sse/handlers/chat.js");
 beforeEach(() => {
-  fx.sent = []; fx.events = []; fx.failFirst = false; fx.reportedTier = null; fx.usage = null;
+  fx.astraRejection = null; fx.sent = []; fx.events = []; fx.failFirst = false; fx.reportedTier = null; fx.usage = null;
   fx.realCodex = false; fx.creditLinked = false; fx.creditRefusal = false; fx.creditBlocked = false;
   fx.fastRefusal = false; fx.fastAccount = null; fx.fastAccounts = null; fx.usageByToken = null; fx.oldPin = null; fx.standardFable = null;
   fx.standardBackup = null; fx.standardRefusal = null;
@@ -469,6 +471,29 @@ describe("Astra 6.3 Studio admission",()=>{
   const send = (speed,effort) => handleChat(new Request("http://localhost/v1/responses",{
     method:"POST",headers:{"content-type":"application/json","user-agent":"codex-cli/0.177.3"},
     body:JSON.stringify({model:"cx/gpt-6.3-astra@"+speed,input:"fixture",stream:false,reasoning:{effort}})}));
+  it("rotates only an explicit pre-stream refusal and remembers it for Persistent alone",async()=>{
+    vi.stubEnv("STUDIO_CURATED_CATALOG","1");
+    try {
+      fx.accounts[0].accessToken="fixture-persistent";
+      fx.astraRejection={type:"invalid_request_error",code:"unsupported_value",message:"Unsupported value: 'disabled' is not supported with the 'gpt-6.3-astra' model."};
+      expect((await send("standard","disabled")).status).toBe(200);
+      expect(fx.sent.map(r=>r.account)).toEqual(["one","two"]);
+      expect(fx.sent.every(r=>r.body.reasoning.effort==="disabled" && !r.body.service_tier)).toBe(true);
+      fx.astraRejection=null;
+      expect((await send("standard","disabled")).status).toBe(200);
+      expect(fx.sent.at(-1).account).toBe("two");
+      expect((await send("standard","low")).status).toBe(200);
+      expect(fx.sent.at(-1).account).toBe("one");
+    } finally {vi.unstubAllEnvs();}
+  });
+  it("does not retry arbitrary 400 errors",async()=>{
+    vi.stubEnv("STUDIO_CURATED_CATALOG","1");
+    try {
+      fx.astraRejection={type:"invalid_request_error",code:"unsupported_value",message:"Invalid input format."};
+      expect((await send("standard","disabled")).status).toBe(400);
+      expect(fx.sent).toHaveLength(1);
+    } finally {vi.unstubAllEnvs();}
+  });
   it("blocks unsupported speed and never falls back to an unmeasured account",async()=>{
     vi.stubEnv("STUDIO_CURATED_CATALOG","1");
     const gate=vi.spyOn(speedHealth,"qualifiedAstraAccounts").mockResolvedValue([]);

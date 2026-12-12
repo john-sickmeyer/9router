@@ -13,7 +13,7 @@ import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravit
 import { codexQuotaLockUpdate, recoverCodexQuotaForSelection, hasOnlyCodexUsageLocks } from "./codexQuota.js";
 import { preferredIncludedFableConnection } from "open-sse/services/claudeRouting.js";
 import { prepareClaudePool, claudeQuotaLockUpdate, recoverClaudeQuotaForSelection } from "./claudeQuotaRecovery.js";
-import { needsAstraQualification } from "open-sse/services/astraSpeed.js";
+import { needsAstraQualification, astraAvailable } from "open-sse/services/astraSpeed.js";
 import { monitorsUltrafast, rankUltrafastAccounts, qualifiedAstraAccounts } from "@/lib/studio/ultrafastHealth.js";
 import { speedOwner } from "open-sse/services/ultrafastPolicy.js";
 import { reserveEnabled, prepareQuotaReserve, readQuotaDecisions, claimNearQuota } from "@/lib/studio/codexQuotaReserve.js";
@@ -243,6 +243,11 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
           retryAfterHuman:formatRetryAfter(retryAfter), lastErrorCode:503,
           lastError:held ? "Codex capacity is held for the 1% ping reserve." : "Awaiting fresh Codex quota readings." };
       }
+    }
+    if (providerId === "codex" && isStudioCuratedCatalogEnabled() && !options.ultrafastProbeConnectionId &&
+        !options.ultrafastEnrollOnly && availableConnections.length) {
+      availableConnections = availableConnections.filter(c => astraAvailable(c, options.requestControls));
+      if (!availableConnections.length) return { stageEmpty:true, stageReason:"astra-controls-unavailable" };
     }
     // This gate precedes sticky sessions, preferred accounts and fallback.
     // The internal probe is pinned to its one account and cannot rotate.

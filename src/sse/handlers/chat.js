@@ -1,4 +1,5 @@
 import "open-sse/index.js";
+import { noteAstraRefusal } from "open-sse/services/astraSpeed.js";
 import { splitControlModel, resolveControls, controlLockKey } from "open-sse/services/studioControls.js";
 import { isLithosKimiModel } from "open-sse/config/lithosai.js";
 import { refreshOpenaiControlCapabilities } from "@/lib/studio/capabilities.js";
@@ -529,6 +530,15 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     // Always clear the drain tracker for a failed attempt.
     if (!result.success && requestControls) {
       await recordControl({ requestId: controlRequestId, connectionId: credentials.connectionId, provider, model, state: "failed", status: result.status });
+    }
+    if (provider === "codex" && isStudioCuratedCatalogEnabled()
+        && noteAstraRefusal(credentials._connection, requestControls, result)) {
+      await result.response.body?.cancel();
+      excludeConnectionIds.add(credentials.connectionId);
+      lastStatus = HTTP_STATUS.SERVICE_UNAVAILABLE;
+      lastError = "No available Codex account accepts the requested GPT-6.3 Astra settings.";
+      lastHeaders = { "Retry-After": "60" };
+      continue;
     }
     if ((subscriptionRoute || fast) && !result.success && result.fallbackSafe === false) return result.response;
     if ((subscriptionRoute || fast) && result.claudeAdmissionRefused) {
