@@ -599,7 +599,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const claudeError = provider === "claude"
       ? classifyClaudeError(result.status, result.error, result.response?.headers)
       : null;
-    if (claudeError?.requestScoped) return result.response;
+    if (claudeError?.requestScoped && claudeError.errorScope !== "model") return result.response;
 
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking
     let quotaResetMs = null;
@@ -615,6 +615,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         claudeQuota = quota;
         resetsAtMs = Math.max(resetsAtMs || 0, quota.resetsAtMs);
         if (quota.accountWide) lockModel = null;
+      } else if (claudeError?.requestScoped) {
+        // Preserve Studio's short model cooldown for an explicit subscription
+        // rate limit, never an account-wide lock without quota evidence.
+        if (!subscriptionRoute || !/rate limit reached/i.test(result.error)) return result.response;
       }
     }
     if (provider === "antigravity" && (result.status === 409 || result.status === 429)) {

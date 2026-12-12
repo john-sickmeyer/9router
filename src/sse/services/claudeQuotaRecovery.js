@@ -258,6 +258,7 @@ export async function recoverClaudeRateLimitLocks(providerId, model) {
     }
 
     const locked = connections.filter((conn) =>
+      !activeLocks(conn).some(key => Object.hasOwn(conn, metadataKey(key))) &&
       conn.authType === "oauth" && isModelLockActive(conn, model) && Number(conn.errorCode) === 429
     );
     if (locked.length === 0) return false;

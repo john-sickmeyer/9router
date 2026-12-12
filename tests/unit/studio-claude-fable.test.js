@@ -1,4 +1,4 @@
-import { CLAUDE_CLI_VERSION } from "../../open-sse/providers/shared.js";
+import { CLAUDE_CLI_VERSION, CLAUDE_CODE_ENTRYPOINT } from "../../open-sse/providers/shared.js";
 import { describe, expect, it } from "vitest";
 import { getModelsByProviderId } from "../../open-sse/config/providerModels.js";
 import { getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
@@ -16,7 +16,7 @@ const MODEL = "claude-fable-5-2";
 describe("Studio Claude Fable 5.2", () => {
   it("uses the configured Claude Code fallback for gateway clients without native headers", () => {
     const headers = new DefaultExecutor("claude").buildHeaders({ accessToken: "test" }, true, undefined, MODEL);
-    expect(headers["User-Agent"]).toBe(`claude-cli/${CLAUDE_CLI_VERSION} (external, sdk-cli)`);
+    expect(headers["User-Agent"]).toBe(`claude-cli/${CLAUDE_CLI_VERSION} (external, ${CLAUDE_CODE_ENTRYPOINT})`);
   });
   it("registers the canonical model with its native capabilities and prices", () => {
     expect(getModelsByProviderId("claude")).toContainEqual({ id: MODEL, name: "Claude Fable 5.2" });
