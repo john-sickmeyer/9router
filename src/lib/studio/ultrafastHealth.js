@@ -95,8 +95,19 @@ function enrollNewConnections(now) {
   runtime.enrolling = Promise.all(["codex","openai"].map(async provider => {
     const candidates = (await getProviderConnections({provider,isActive:true}))
       .filter(c => c.provider === provider && c.isActive !== false && !openaiOffline(c) && speedOwner(c));
-    if (candidates.length) await rankUltrafastAccounts(provider,candidates,now);
-    await enrollUltrafastAccounts(provider);
+    // The enable switch can change while inventory awaits the database.
+    if (candidates.length) {
+      const db = await getAdapter();
+      db.transaction(() => {
+        for (const c of candidates) {
+          const live = db.get("SELECT isActive FROM providerConnections WHERE id=? AND provider=?", [c.id,provider]);
+          if (!live?.isActive) continue;
+          const key = keyFor(provider,c.id), owner = speedOwner(c);
+          if (get(db,key)?.owner !== owner) put(db,key,newSpeedHealth(c.id,provider,owner,now));
+        }
+      });
+    }
+    if (provider === "openai") await enrollUltrafastAccounts(provider);
   }))
     .catch(() => console.error("[Studio] Ultrafast connection inventory unavailable"))
     .finally(() => { runtime.enrolling = null; });
