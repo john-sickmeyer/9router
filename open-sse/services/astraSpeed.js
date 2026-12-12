@@ -1,4 +1,4 @@
-import { ASTRA_PINGS, SPEED_INTERVAL_MS, ASTRA_FAST_MIN_RATIO } from "../config/ultrafastHealth.js";
+import { ASTRA_PINGS, SPEED_INTERVAL_MS, ASTRA_FAST_MIN_RATIO, ULTRAFAST_BANDS } from "../config/ultrafastHealth.js";
 import { speedOwner } from "./ultrafastPolicy.js";
 
 export const needsAstraQualification = c => ["openai","codex"].includes(c?.provider)
@@ -10,7 +10,7 @@ export const needsAstraQualification = c => ["openai","codex"].includes(c?.provi
 export function compareAstra(provider, standard, fast, at, order) {
   const valid = (s, spec) => Number.isFinite(s?.tps) && s.tps > 0 && !s.partial && !s.reason
     && s.reportedModel === spec.model && s.sentTier === spec.tier && s.sentEffort === spec.effort
-    && s.referenceTokens >= 256 && s.tokensAfterFirst >= 192 && s.reads >= 3 && s.durationMs > 0;
+    && s.referenceTokens >= ULTRAFAST_BANDS.minTokens && s.tokensAfterFirst >= ULTRAFAST_BANDS.minAfterFirst && s.reads >= 3 && s.durationMs > 0;
   const matched = valid(standard, ASTRA_PINGS.standard) && valid(fast, ASTRA_PINGS.fast)
     && standard.referenceTokens === fast.referenceTokens && standard.reportedTier === "default"
     && standard.requestId && fast.requestId && standard.requestId !== fast.requestId;
@@ -24,7 +24,7 @@ export function compareAstra(provider, standard, fast, at, order) {
 }
 export function astraQualified(connection, row, now) {
   const pair = row?.astra;
-  if (!pair || pair.at > now || !Number.isFinite(pair.at) || pair.qualifiedUntil <= now
+  if (!pair || !Number.isFinite(pair.qualifiedUntil) || pair.at > now || !Number.isFinite(pair.at) || pair.qualifiedUntil <= now
       || row.connectionId !== connection.id || row.provider !== connection.provider
       || !row.owner || row.owner !== speedOwner(connection)) return false;
   return compareAstra(row.provider, pair.standard, pair.fast, pair.at, pair.order).qualifiedUntil > now;

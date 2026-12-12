@@ -146,6 +146,7 @@ describe("Codex usage lock recovery", () => {
   it("retries account selection after clearing the stale lock", async () => {
     const locked = lockedConnection();
     mocks.getProviderConnections
+      .mockResolvedValueOnce([locked]) // Studio quota inventory before account selection
       .mockResolvedValueOnce([locked])            // first selection: all locked
       .mockResolvedValueOnce([locked])            // recovery reads the lock
       .mockResolvedValue([clearedConnection(locked)]); // second selection: unlocked

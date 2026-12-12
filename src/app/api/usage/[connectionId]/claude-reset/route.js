@@ -6,6 +6,7 @@ import { consumeClaudeResetGrant } from "open-sse/services/usage.js";
 import { buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { refreshAndUpdateCredentials } from "../route.js";
+import { isStudioCuratedCatalogEnabled } from "open-sse/config/studioControls.js";
 import { refreshClaudeQuota } from "@/sse/services/claudeQuotaRecovery.js";
 
 // Spend one free Claude "limit reset" grant (irreversible)
@@ -33,7 +34,15 @@ export async function POST(request, { params }) {
     const result = await consumeClaudeResetGrant(connection.accessToken, grantId, proxyOptions);
 
     if (result.ok) {
-      await refreshClaudeQuota(connection, { force: true });
+      if (isStudioCuratedCatalogEnabled() || Number(connection.errorCode) !== 429 ||
+          Object.keys(connection).some(key => key.startsWith("claudeQuotaLock_"))) {
+        await refreshClaudeQuota(connection, { force: true });
+      } else {
+        // Legacy stock 429 grants carry no Studio quota-window metadata.
+        try {
+          await updateProviderConnection(connection.id, {testStatus:"active", ...buildClearModelLocksUpdate(connection)});
+        } catch { console.warn("[Claude Reset] Local locks could not be cleared"); }
+      }
       return Response.json(result);
     }
     const status = result.status >= 400 && result.status < 500 ? result.status : 409;

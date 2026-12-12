@@ -293,3 +293,11 @@ Codex keeps the last 1% of its reported subscription windows available for speed
 ## Local LLM
 
 The Studio Local LLM backend uses the existing Kimi Code ACP runtime with an isolated home and only the local DeepSeek model. 9Router routes `local/deepseek-v4.1-flash-native` to oMLX over a launchd-managed private SSH tunnel on loopback port 18000. The checkpoint, Engram offload and MTP stay on the 512GB Studio. The picker exposes Off, Low, High and Max; the native encoder maps the three enabled efforts to 50, 75 and 100. Unsupported effort values are rejected. The tunnel key permits only forwarding to the oMLX port. The client key is restricted to this model. Existing cloud profiles are independent.
+
+## GPT-6.3 Astra on the Studio
+
+Standard and Fast are the only available speeds. Use Codex 0.177.3 or newer with the matching catalog. The Thinking menu carries Persistent as a native mode on either speed. The client sends disabled for that mode. Preserve this setting on the Codex route. A public Responses Persistent request instead needs its experimental budget, a clock tool and no fixed effort.
+
+Every 30 minutes an idle connection gets a GPT-6.2 Sol Light Ultrafast test and two GPT-6.3 Astra Light tests. The two Astra calls use the same exact-output task, unique sessions and alternating order. The schedule permits three concurrent connections, one request at a time per connection. User traffic preempts diagnostics. Quota, credentials, provider health and account switches remain authoritative.
+
+Fast admission requires a complete matched pair on the same account within 30 minutes, with Fast at least 1.25 times Standard. Both pooled and explicit routes apply this check before session affinity. A Codex default label with a qualifying measurement shows observed acceleration only. A public API key must also report priority. Missing, stale, invalid or slow pairs cannot serve Fast. Standard remains available subject to normal policy. Sol keeps its two-sample ranking rule across cycles. The Test TPS now button requests a full cycle.

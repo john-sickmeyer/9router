@@ -4,6 +4,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { getAdapter } from "@/lib/db/driver.js";
 import { getProviderConnectionById, getProviderConnections } from "@/lib/localDb";
 import { readQuotaDecisions, refreshQuotaInventory } from "./codexQuotaReserve.js";
+import { openaiOffline } from "./openaiAvailability.js";
 import { setUltrafastRoutingInTransaction } from "@/lib/db/repos/connectionsRepo.js";
 import { isControlDraining, recordControl } from "./audit.js";
 import { claimIdleSpeedProbe, releaseIdleSpeedProbe, speedTraffic } from "./speedTraffic.js";
@@ -89,7 +90,14 @@ export function startUltrafastMonitor() {
 function enrollNewConnections(now) {
   if (runtime.enrolling || now < (runtime.nextInventory || 0)) return;
   runtime.nextInventory = now + 5 * 60_000;
-  runtime.enrolling = Promise.all(["codex","openai"].map(enrollUltrafastAccounts))
+  // Enrollment must not depend on Sol access. Each pinned probe separately
+  // enforces the model, provider, current quota and disabled-account guards.
+  runtime.enrolling = Promise.all(["codex","openai"].map(async provider => {
+    const candidates = (await getProviderConnections({provider,isActive:true}))
+      .filter(c => c.provider === provider && c.isActive !== false && !openaiOffline(c) && speedOwner(c));
+    if (candidates.length) await rankUltrafastAccounts(provider,candidates,now);
+    await enrollUltrafastAccounts(provider);
+  }))
     .catch(() => console.error("[Studio] Ultrafast connection inventory unavailable"))
     .finally(() => { runtime.enrolling = null; });
 }

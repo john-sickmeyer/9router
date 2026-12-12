@@ -187,6 +187,7 @@ describe("Claude usage lock recovery", () => {
   it("retries account selection after clearing the stale lock", async () => {
     const locked = lockedConnection();
     mocks.getProviderConnections
+      .mockResolvedValueOnce([locked]) // Studio quota inventory before account selection
       .mockResolvedValueOnce([locked])
       .mockResolvedValueOnce([locked])
       .mockResolvedValue([clearedConnection(locked)]);

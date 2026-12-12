@@ -11,10 +11,11 @@ from studio_health import CODEX, CLAUDE, SPEEDS, EFFORTS, catalog_contract, live
 class HealthTest(unittest.TestCase):
     def setUp(self):
         effort = {level: {'supported': True} for level in EFFORTS}
-        self.models = [{'id': f'cx/{model}@{speed}'} for model in CODEX for speed in SPEEDS]
+        self.models = [{'id': f'cx/{model}@{speed}'} for model in CODEX for speed in SPEEDS
+                       if (model,speed) != ("gpt-6.3-astra","ultrafast")]
         self.models += [{'id': f'cc/{model}', 'capabilities': {'effort': copy.deepcopy(effort)}} for model in CLAUDE]
         self.state = {'choices': [
-            {'id': f'{prefix}/{model}', 'efforts': EFFORTS, 'speeds': ['standard']}
+            {'id': f'{prefix}/{model}', 'efforts': EFFORTS, 'speeds': ['standard','fast'] if model == 'gpt-6.3-astra' else ['standard'], 'persistent': model == 'gpt-6.3-astra'}
             for prefix, models in [('cx', CODEX), ('cc', CLAUDE)] for model in models],
             'accounts': [{'id': 'codex-account', 'provider': 'codex'}, {'id': 'claude-account', 'provider': 'claude'}]}
 
@@ -27,6 +28,10 @@ class HealthTest(unittest.TestCase):
     def test_removed_or_duplicate_alias_is_rejected(self):
         self.models[-1] = self.models[0]
         with self.assertRaisesRegex(RuntimeError, 'catalog'): self.check()
+
+    def test_lost_astra_persistent_is_rejected(self):
+        next(row for row in self.state['choices'] if row['id']=='cx/gpt-6.3-astra')['persistent'] = False
+        with self.assertRaisesRegex(RuntimeError, 'Persistent'): self.check()
 
     def test_lost_claude_effort_is_rejected(self):
         self.models[-1]['capabilities']['effort']['max']['supported'] = False
