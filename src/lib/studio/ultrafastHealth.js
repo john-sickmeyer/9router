@@ -1,4 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { ASTRA_PINGS, SPEED_INTERVAL_MS, SPEED_BATCH_LIMIT, ASTRA_FAST_MIN_RATIO } from "open-sse/config/ultrafastHealth.js";
+import { compareAstra, astraQualified } from "open-sse/services/astraSpeed.js";
+import { randomInt, randomUUID } from "node:crypto";
 import { getAdapter } from "@/lib/db/driver.js";
 import { getProviderConnectionById, getProviderConnections } from "@/lib/localDb";
 import { readQuotaDecisions, refreshQuotaInventory } from "./codexQuotaReserve.js";
@@ -52,6 +54,12 @@ export async function rankUltrafastAccounts(provider, candidates, now = Date.now
   startUltrafastMonitor();
   return ranks;
 }
+export async function qualifiedAstraAccounts(provider, candidates, now = Date.now()) {
+  if (!candidates.length) return [];
+  const db = await getAdapter();
+  return candidates.filter(c => astraQualified(c, get(db, keyFor(provider, c.id)), now));
+}
+
 export async function recordLiveDelivery(connection, model, delivery) {
   if (!delivery || delivery.partial || !connection) return;
   const key = keyFor(connection.provider, connection.id);
@@ -135,6 +143,15 @@ async function tick() {
   refreshQuotaInventory(now);
   enrollNewConnections(now);
   const rows = db.all("SELECT key,value FROM kv WHERE scope=?", [SCOPE]).map(r => ({ key:r.key, ...JSON.parse(r.value) }));
+  // Enroll pre-upgrade rows once, retaining Sol history and outstanding leases.
+  for (const row of rows) {
+    if (!row.astra && !row.cyclePending && !(row.lease?.until > now)) {
+      row.nextProbe = now;
+      row.cyclePending = true;
+      const { key, ...value } = row;
+      put(db,key,value);
+    }
+  }
   const group = r => r.provider;
   const serving = new Set(rows.filter(r => speedQualified(r,now)).map(group));
   const due = rows.filter(row => {
@@ -144,14 +161,25 @@ async function tick() {
   });
   const rank = r => (serving.has(group(r)) ? 4 : 0) + (r.fastStreak === 1 || r.slowStreak === 1 ? 0 : 1);
   due.sort((a,b) => Number(Boolean(b.manualQueued)) - Number(Boolean(a.manualQueued)) || rank(a) - rank(b) || a.nextProbe - b.nextProbe || a.key.localeCompare(b.key));
-  const selected = due[0];
-  if (!selected) return;
+  // Keep production traffic first. Each worker serializes a single account.
+  runtime.workers ||= new Map();
+  for (const selected of due) {
+    if (runtime.workers.size >= SPEED_BATCH_LIMIT) break;
+    if (runtime.workers.has(selected.key)) continue;
+    const job = probeAccount(db, selected, now)
+      .catch(() => console.error("[Studio] Speed cycle failed"))
+      .finally(() => runtime.workers.delete(selected.key));
+    runtime.workers.set(selected.key, job);
+  }
+}
+
+async function probeAccount(db, selected, now) {
   const connection = await getProviderConnectionById(selected.connectionId);
-  if (!connection || (connection.isActive === false && connection.studioUltrafastAutoOff !== selected.owner) || speedOwner(connection) !== selected.owner) {
+  if (!connection || (connection.isActive === false && connection.studioUltrafastAutoOff !== selected.owner) || connection.provider !== selected.provider || speedOwner(connection) !== selected.owner) {
     db.transaction(() => { if (get(db,selected.key)?.owner === selected.owner) db.run("DELETE FROM kv WHERE scope=? AND key=?", [SCOPE,selected.key]); });
     return;
   }
-  const lease = { id:randomUUID(), until:now + 120_000 };
+  const lease = { id:randomUUID(), until:now + 300_000 };
   const idle = claimIdleSpeedProbe(selected.connectionId);
   if (!idle) return;
   try {
@@ -162,18 +190,30 @@ async function tick() {
       put(db,selected.key,{ ...row, lease }); claimed = true;
     });
     if (!claimed) return;
-    let sample;
-    try {
-      sample = await runUltrafastProbe(selected, lease.id, idle.signal);
-    } catch {
-      sample = { classification: "insufficient", reason: "probe-error", retryMs: SPEED_TIMING.retry };
+    const measure = async (spec, id, start) => {
+      if (idle.signal.aborted || isControlDraining()) return null;
+      try { return await runUltrafastProbe(selected, id, idle.signal, spec, start); }
+      catch { return { classification:"insufficient", reason:"probe-error", tps:null }; }
+    };
+    const sample = { ...await measure(ULTRAFAST_PING, lease.id), id:lease.id };
+    const start = randomInt(100,600);
+    const order = selected.astra?.order === "standard-first" ? "fast-first" : "standard-first";
+    const pair = {};
+    for (const name of order === "standard-first" ? ["standard","fast"] : ["fast","standard"]) {
+      const id = randomUUID(), spec = ASTRA_PINGS[name];
+      const result = await measure(spec, id, start);
+      if (!result) break;
+      pair[name] = { ...result, requestId:id };
     }
-    sample = { ...sample, id: lease.id };
+    const current = await getProviderConnectionById(selected.connectionId);
+    const valid = current && current.provider === selected.provider && current.isActive !== false
+      && speedOwner(current) === selected.owner && lease.until > Date.now();
+    const interrupted = !valid || !pair.standard || !pair.fast || idle.signal.aborted || isControlDraining();
     let status, previous;
     db.transaction(() => {
       const row = get(db, selected.key);
       if (!row || row.lease?.id !== lease.id) return;
-      if (idle.signal.aborted) {
+      if (interrupted || idle.signal.aborted) {
         put(db, selected.key, { ...row, lease:null, nextProbe:Math.max(row.nextProbe, Date.now()+SPEED_TIMING.quiet) });
         return;
       }
@@ -182,8 +222,16 @@ async function tick() {
       }
       previous = row.status;
       const next = applyProbeSpeed({ ...row, manualQueued: false }, sample, Date.now()); status = next.status;
+      next.astra = compareAstra(row.provider, pair.standard, pair.fast, Date.now(), order);
+      delete next.cyclePending;
+      next.nextProbe = now + SPEED_INTERVAL_MS;
       put(db,selected.key,next);
     });
+    if (status) for (const [name,delivery] of Object.entries(pair)) {
+      const spec = ASTRA_PINGS[name];
+      await recordControl({requestId:delivery.requestId, state:"astra-probe", source:"probe", connectionId:selected.connectionId,
+        provider:selected.provider, model:spec.model, requestedEffort:spec.effort, requestedTier:spec.tier, delivery});
+    }
     if (status) await recordControl({ requestId:lease.id, state: previous !== status ? "ultrafast-" + status : "ultrafast-probe",
       source:"probe", connectionId:selected.connectionId, provider:selected.provider, model:ULTRAFAST_PING.model,
       requestedEffort:ULTRAFAST_PING.effort, requestedTier:ULTRAFAST_PING.tier, delivery:sample });
@@ -196,17 +244,21 @@ export async function ultrafastStatus() {
   startUltrafastMonitor();
   const db = await getAdapter();
   const active = new Map(db.all("SELECT id,isActive FROM providerConnections WHERE provider IN ('openai','codex')").map(c=>[c.id,Boolean(c.isActive)]));
-  const reserves = await readQuotaDecisions(await getProviderConnections({ provider:"codex" }));
+  const codex = await getProviderConnections({ provider:"codex" });
+  const byId = new Map([...codex,...await getProviderConnections({provider:"openai"})].map(c=>[c.id,c]));
+  const reserves = await readQuotaDecisions(codex);
   const rows = db.all("SELECT value FROM kv WHERE scope=?", [SCOPE]).map(r => {
     const { owner, lease, generation, ...row } = JSON.parse(r.value);
     const traffic = speedTraffic(row.connectionId);
     const speedEligible = speedQualified(row,Date.now());
     const reserve = reserves[row.connectionId];
-    return { ...row, speedEligible, connectionActive:active.get(row.connectionId),
+    const account = byId.get(row.connectionId);
+    const astraFastQualified = Boolean(account && astraQualified(account, { ...row,owner }, Date.now()));
+    return { ...row, astraFastQualified, speedEligible, connectionActive:active.get(row.connectionId),
       eligible:active.get(row.connectionId) === true && speedEligible && (row.provider !== "codex" || reserve?.routable === true),
       probing:Boolean(lease?.until > Date.now()), activeRequests:traffic.requests, nextProbe:Math.max(row.nextProbe,traffic.quietUntil) };
   }).filter(row=>row.connectionActive !== undefined);
-  return { enabled:true, mode:readMode(db), ping:ULTRAFAST_PING, bands:ULTRAFAST_BANDS, rows, reserves };
+  return { enabled:true, mode:readMode(db), intervalMs:SPEED_INTERVAL_MS, astraPings:ASTRA_PINGS, minRatio:ASTRA_FAST_MIN_RATIO, ping:ULTRAFAST_PING, bands:ULTRAFAST_BANDS, rows, reserves };
 }
 export async function setUltrafastMode(mode) {
   if (!["observe","enforce"].includes(mode)) throw new Error("Unknown Ultrafast mode");

@@ -284,6 +284,7 @@ describe("/v1/models routes filter by key", () => {
       "cx/gpt-6-astra@standard", "cx/gpt-6-astra@fast", "cx/gpt-6-astra@ultrafast",
       "cx/gpt-6.2-sol@standard", "cx/gpt-6.2-sol@fast", "cx/gpt-6.2-sol@ultrafast",
       "cx/gpt-6.2-astra@standard", "cx/gpt-6.2-astra@fast", "cx/gpt-6.2-astra@ultrafast",
+      "cx/gpt-6.3-astra@standard", "cx/gpt-6.3-astra@fast",
       "cc/claude-opus-5-5", "cc/claude-fable-5-2",
     ]);
     expect(await list("sk-empty")).toEqual([]);

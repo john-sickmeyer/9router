@@ -362,6 +362,7 @@ export const PROVIDER_CAPABILITIES = {
     // the Codex window like any unlisted sibling would.
     "gpt-6.1-sol":               { vision: true, reasoning: true, search: true, thinkingFormat: "openai", contextWindow: 272000, maxOutput: 128000 },
     "gpt-6.2-sol":               { vision: true, reasoning: true, search: true, thinkingFormat: "openai", contextWindow: 272000, maxOutput: 128000 },
+    "gpt-6.3-astra": { vision: true, reasoning: true, search: true, thinkingFormat: "openai", contextWindow: 272000, maxOutput: 128000 },
     "gpt-6.2-astra":             { vision: true, reasoning: true, search: true, thinkingFormat: "openai", contextWindow: 272000, maxOutput: 128000 },
     // codex-rs/models-manager/models.json: gpt-6.1-terra has context_window 500000 on Codex
     // (the API model is 1.05M; Codex caps the default window like its siblings).

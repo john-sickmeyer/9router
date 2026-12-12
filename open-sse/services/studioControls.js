@@ -1,4 +1,4 @@
-import { CONTROL_PROVIDERS, SPEEDS, CODEX_EFFORTS, CLAUDE_EFFORTS, CLAUDE_FAST_MODELS, claudeFastEnabled, CAPABILITY_TTL_MS, CODEX_RUNTIME_ONLY_EFFORTS, CODEX_RUNTIME_EFFORT_ERROR } from "../config/studioControls.js";
+import { ASTRA_MODEL, CONTROL_PROVIDERS, SPEEDS, CODEX_EFFORTS, CLAUDE_EFFORTS, CLAUDE_FAST_MODELS, claudeFastEnabled, CAPABILITY_TTL_MS, CODEX_RUNTIME_ONLY_EFFORTS, CODEX_RUNTIME_EFFORT_ERROR } from "../config/studioControls.js";
 import { getThinkingLevels } from "../providers/thinkingLevels.js";
 import { OPENAI_POOL_MODELS } from "../config/openaiPlatform.js";
 
@@ -40,6 +40,9 @@ export function resolveControls(provider, model, body, requested = {}, providerT
     if (typeof v !== "string" || !Object.hasOwn(SPEEDS, v.toLowerCase())) throw new ControlError(`Unsupported speed: ${String(v)}`);
     return SPEEDS[v.toLowerCase()];
   }), "speed");
+  if (isCodex && tier === "ultrafast" && base === ASTRA_MODEL) {
+    throw new ControlError("GPT-6.3 Astra supports Standard and Fast only");
+  }
   if (provider === "openai" && tier === "ultrafast" && !OPENAI_POOL_MODELS.includes(base)) {
     throw new ControlError(`Ultrafast has not been verified for ${base}`);
   }
@@ -57,6 +60,16 @@ export function resolveControls(provider, model, body, requested = {}, providerT
     if (tier) throw new ControlError("Use an explicit effort level with a speed alias");
     return null;
   }
+  // Codex owns Persistent turns. The CLI serializes that runtime setting
+  // as "disabled", not a fixed inference level. Keep it off other models.
+  if (isCodex && base === ASTRA_MODEL && ["persistent", "disabled"].includes(effort)) {
+    if (body.reasoning?.experimental?.persistent) throw new ControlError("Choose one Persistent interface");
+    return { provider, model: base, tier, effort: "disabled", persistent: true };
+  }
+  if (isCodex && body.reasoning?.experimental?.persistent) {
+    if (base !== ASTRA_MODEL || effort) throw new ControlError("Persistent requires Astra without a fixed effort");
+    return { provider, model: base, tier, effort: null, persistentApi: body.reasoning.experimental.persistent };
+  }
   if (!effort && providerThinking?.mode && !["auto", "on", "off"].includes(providerThinking.mode)) effort = providerThinking.mode;
   if (isCodex && CODEX_RUNTIME_ONLY_EFFORTS.has(effort)) throw new ControlError(CODEX_RUNTIME_EFFORT_ERROR);
   const levels = effortLevels(provider, base);
@@ -69,6 +82,14 @@ export function applyControls(body, controls) {
   if (!controls) return body;
   if (controls.provider === "codex" || controls.provider === "openai") {
     const responses = controls.provider === "codex" || Object.hasOwn(body, "input");
+    if (controls.persistentApi) {
+      body.reasoning = { ...body.reasoning, experimental: { ...body.reasoning?.experimental, persistent: controls.persistentApi } };
+      delete body.reasoning.effort;
+      const lite = Array.isArray(body.input) && body.input.find(item => item?.type === "additional_tools");
+      const host = lite || body;
+      host.tools ??= [];
+      if (!host.tools.some(tool => tool?.type === "clock")) host.tools.push({type:"clock"});
+    }
     if (controls.effort) {
       if (responses) body.reasoning = { ...body.reasoning, effort: controls.effort };
       else body.reasoning_effort = controls.effort;
@@ -89,6 +110,10 @@ export function assertOutboundControls(body, controls) {
   const isCodex = controls.provider === "codex" || controls.provider === "openai";
   const tier = isCodex ? body.service_tier || "default" : SPEEDS[body.speed || "standard"];
   const effort = isCodex ? body.reasoning?.effort || body.reasoning_effort : body.output_config?.effort;
+  if (controls.persistentApi && (effort || !body.reasoning?.experimental?.persistent ||
+      ![...(body.tools || []), ...(Array.isArray(body.input) ? body.input.flatMap(i => i?.tools || []) : [])].some(t => t?.type === "clock"))) {
+    throw new ControlError("Outbound Persistent configuration changed");
+  }
   if (controls.tier && tier !== controls.tier) throw new ControlError("Outbound speed differs from the requested speed");
   if (controls.effort && effort !== controls.effort) throw new ControlError("Outbound effort differs from the requested effort");
 }
@@ -108,5 +133,5 @@ export function connectionSupportsControls(connection, controls, now = Date.now(
   const caps = catalog?.models?.[controls.model];
   return Boolean(caps && Number.isFinite(Date.parse(catalog.checkedAt))
     && now - Date.parse(catalog.checkedAt) < CAPABILITY_TTL_MS
-    && (!controls.effort || caps.efforts?.includes(controls.effort)));
+    && (controls.persistent || !controls.effort || caps.efforts?.includes(controls.effort)));
 }

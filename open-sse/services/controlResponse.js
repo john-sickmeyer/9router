@@ -11,7 +11,7 @@ export async function observeControlResponse(response, controls, onEvent = async
   const responses = codex || openai;
   let chatFinished = false;
   const expected = controls.tier;
-  const measurement = responses && expected === "ultrafast" && speedSample ? createUltrafastMeasurement(speedSample.expectedText ?? null) : null;
+  const measurement = responses && speedSample && (expected === "ultrafast" || typeof speedSample.expectedText === "string") ? createUltrafastMeasurement(speedSample.expectedText ?? null) : null;
   const upstreamId = measurement && (response.headers.get("x-request-id") || response.headers.get("x-oai-request-id"));
   let reportedTier = null;
   let reportedEffort = null;

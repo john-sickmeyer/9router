@@ -1,3 +1,4 @@
+import { ASTRA_MODEL } from "../config/studioControls.js";
 import { createHash } from "node:crypto";
 import { CODEX_EFFORTS, SPEEDS, CODEX_ROUTING_HINT_HEADER, CODEX_TURN_STATE_HEADER, CODEX_RUNTIME_ONLY_EFFORTS, CODEX_RUNTIME_EFFORT_ERROR } from "../config/studioControls.js";
 import { BaseExecutor } from "./base.js";
@@ -49,7 +50,7 @@ const SERVER_ID_PATTERN = /^(rs|fc|resp|msg)_/;
 const CODEX_HOSTED_TOOL_TYPES = new Set([
   "image_generation", "web_search", "web_search_preview", "file_search",
   "computer", "computer_use_preview", "code_interpreter", "mcp", "local_shell",
-  "tool_search"
+  "tool_search", "clock"
 ]);
 
 // Responses-native freeform tools carry a name plus format payload and must pass through intact.
@@ -154,6 +155,7 @@ function resolveCacheSessionId(body, credentials) {
 }
 
 function normalizeReasoningEffort(model, value) {
+  if (model === ASTRA_MODEL && value === "disabled") return value;
   if (CODEX_RUNTIME_ONLY_EFFORTS.has(value)) throw new Error(CODEX_RUNTIME_EFFORT_ERROR);
   const supportedLevels = CODEX_EFFORTS[model] || getThinkingLevels("codex", model);
   if (value && supportedLevels?.length && !supportedLevels.includes(value)) {
@@ -684,7 +686,9 @@ export class CodexExecutor extends BaseExecutor {
     }
 
     // Priority: explicit reasoning.effort > reasoning_effort param > model suffix > default (medium)
-    if (!body.reasoning) {
+    if (body.model === ASTRA_MODEL && body.reasoning?.experimental?.persistent) {
+      if (body.reasoning.effort || body.reasoning_effort || modelEffort) throw new Error("Persistent conflicts with fixed reasoning");
+    } else if (!body.reasoning) {
       const effort = normalizeReasoningEffort(body.model, body.reasoning_effort || modelEffort || (responsesLite ? 'medium' : 'low'));
       body.reasoning = responsesLite ? { effort } : { effort, summary: "auto" };
     } else {

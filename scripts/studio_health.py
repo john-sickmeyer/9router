@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.request
 
-CODEX = ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.2-sol', 'gpt-6.2-astra']
+CODEX = ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra']
 CLAUDE = ['claude-opus-5-5', 'claude-fable-5-2']
 SPEEDS = ['standard', 'fast', 'ultrafast']
 EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -38,7 +38,8 @@ def request(port, data_dir, path, payload=None, admin=False, headers=None):
 def catalog_contract(content, anthropic=False, pooled=False, kimi=False, lithos=False, claude_fast=False, gemini=False):
     models = json.loads(content)['data']
     expected = (CLAUDE if anthropic else
-        [f'{"" if pooled else "cx/"}{model}@{speed}' for model in CODEX for speed in SPEEDS] + [f'cc/{model}' for model in CLAUDE])
+        [f'{"" if pooled else "cx/"}{model}@{speed}' for model in CODEX for speed in SPEEDS
+         if not (model == 'gpt-6.3-astra' and speed == 'ultrafast')] + [f'cc/{model}' for model in CLAUDE])
     if claude_fast:
         expected = expected + [f'{"" if anthropic else "cc/"}{model}@fast' for model in CLAUDE]
     if gemini and not anthropic: expected += GEMINI
@@ -86,6 +87,8 @@ def live_contract(status, catalog, baseline=None, validate_catalog=True):
         for row in choices:
             if row['efforts'] != EFFORTS or 'standard' not in row['speeds']:
                 raise RuntimeError('Studio speed/effort controls are incomplete')
+            if row['id'] == 'cx/gpt-6.3-astra' and (row['speeds'] != ['standard','fast'] or not row.get('persistent')):
+                raise RuntimeError('Astra speed or Persistent support changed')
             if row['id'].startswith('cc/') and row['speeds'] != (['standard','fast'] if claude_fast else ['standard']):
                 raise RuntimeError('Claude picker does not match the configured Fast account policy')
         fast_accounts = {a['id'] for a in status['accounts'] if a['provider'] == 'claude' and 'fast' in a.get('speeds', [])}

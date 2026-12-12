@@ -15,7 +15,7 @@ describe("Studio Codex speed presentation", () => {
   it("shows all speeds without consulting account plan or cached capabilities", async () => {
     const state = await (await route.GET()).json();
     expect(state.choices.length).toBeGreaterThan(0);
-    for (const choice of state.choices) expect(choice.speeds).toEqual(["standard", "fast", "ultrafast"]);
+    for (const choice of state.choices) expect(choice.speeds).toEqual(choice.id==="cx/gpt-6.3-astra"?["standard","fast"]:["standard", "fast", "ultrafast"]);
     expect(state.accounts.map(a => a.id)).toEqual(["missing", "old"]);
     for (const account of state.accounts) {
       expect(account.speeds).toEqual(["standard", "fast", "ultrafast"]);

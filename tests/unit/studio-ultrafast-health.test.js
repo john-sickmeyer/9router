@@ -9,7 +9,12 @@ vi.mock("@/lib/db/driver.js", () => ({ getAdapter:async () => fx.adapter }));
 vi.mock("@/lib/localDb", async () => ({ getProviderConnectionById:(await import("@/lib/db/repos/connectionsRepo.js")).getProviderConnectionById,
   getProviderConnections:async () => fx.accounts }));
 vi.mock("@/lib/studio/audit.js", () => ({ isControlDraining:() => false, recordControl:async event => fx.events.push(event) }));
-vi.mock("@/sse/services/ultrafastProbe.js", () => ({ enrollUltrafastAccounts:async () => {}, runUltrafastProbe:async (row, id, signal) => {
+vi.mock("@/sse/services/ultrafastProbe.js", () => ({ enrollUltrafastAccounts:async () => {}, runUltrafastProbe:async (row, id, signal, spec, start) => {
+  if (spec.model === "gpt-6.3-astra") {
+    fx.pairs.push([spec.tier,start]);
+    return { reportedModel:spec.model, sentTier:spec.tier, sentEffort:spec.effort, reportedTier:"default",
+      tps:spec.tier==="priority"?75:50, referenceTokens:767,tokensAfterFirst:765,reads:30,durationMs:14300 };
+  }
   fx.calls.push(row.connectionId);
   const sample = fx.probes.shift();
   if (typeof sample === "function") return sample(signal);
@@ -80,7 +85,7 @@ describe("qualification and recovery", () => {
     row=applyProbeSpeed(row,fast,70);expect(row.status).toBe("suspended");
     row=applyProbeSpeed(row,fast,80);expect(speedQualified(row,81)).toBe(true);
     expect(speedQualified(row,80+SPEED_TIMING.freshness+1)).toBe(false);
-    row=applyProbeSpeed(row,fast,80+SPEED_TIMING.freshness+2);expect(row.status).toBe("checking");
+    row=applyProbeSpeed(row,fast,80+SPEED_TIMING.freshness+SPEED_TIMING.refreshLead+2);expect(row.status).toBe("checking");
     expect(ULTRAFAST_PING).toEqual({ model:"gpt-6.2-sol",effort:"low",tier:"ultrafast" });
   });
   it("retains qualification when an 80.4 TPS mid-stream reading finishes at 248.6 TPS",()=>{
@@ -101,7 +106,13 @@ describe("persistent account admission", () => {
     for (let left=milliseconds; left>0; left-=2000) {
       await vi.advanceTimersByTimeAsync(Math.min(left,2000));
       await globalThis[singleton].current;
+      await Promise.all(globalThis[singleton].workers?.values() || []);
     }
+  }
+  async function nextCycle() {
+    const row=(await health.ultrafastStatus()).rows[0];
+    vi.setSystemTime(row.nextProbe - 2000);
+    await advance(4000);
   }
   beforeEach(()=>{
     vi.useFakeTimers();vi.setSystemTime(new Date("2026-11-17T20:00:00Z"));
@@ -111,14 +122,30 @@ describe("persistent account admission", () => {
       transaction:fn=>{db.exec("BEGIN");try{const value=fn();db.exec("COMMIT");return value;}catch(e){db.exec("ROLLBACK");throw e;}} };
     fx.accounts=[{ id:"one",provider:"codex",isActive:true,providerSpecificData:{workspaceId:"ws1"} }];
     db.prepare("INSERT INTO providerConnections(id,provider,isActive,data) VALUES('one','codex',1,?)").run(JSON.stringify({providerSpecificData:fx.accounts[0].providerSpecificData}));
-    fx.calls=[];fx.probes=[];fx.events=[];
+    fx.pairs=[];fx.calls=[];fx.probes=[];fx.events=[];
   });
   afterEach(()=>{clearInterval(globalThis[singleton].timer);globalThis[singleton].timer=null;globalThis[singleton].nextInventory=0;
     globalThis[Symbol.for("9router.studio.speedTraffic")].clear();db.close();vi.unstubAllEnvs();vi.useRealTimers();});
+  it("measures one matched Light pair with Sol at 30 minute intervals and alternates order", async()=>{
+    await health.rankUltrafastAccounts("codex",fx.accounts);
+    await advance(2000);
+    expect(fx.calls).toHaveLength(1);
+    expect(fx.pairs).toEqual([["default",fx.pairs[0][1]],["priority",fx.pairs[0][1]]]);
+    const row=(await health.ultrafastStatus()).rows[0];
+    expect(row.nextProbe-Date.now()).toBe(1800000);
+    expect(row.astraFastQualified).toBe(true);
+    expect(await health.qualifiedAstraAccounts("codex",fx.accounts)).toHaveLength(1);
+    expect(await health.qualifiedAstraAccounts("codex",fx.accounts,Date.now()+1800001)).toEqual([]);
+    await advance(14000);
+    expect(fx.calls).toHaveLength(1);
+    await nextCycle();
+    expect(fx.calls).toHaveLength(2);
+    expect(fx.pairs.slice(2).map(x=>x[0])).toEqual(["priority","default"]);
+  });
   it("expedites an existing speed test and coalesces duplicate requests", async () => {
     fx.probes.push(fast, fast, fast);
     await health.rankUltrafastAccounts("codex", fx.accounts);
-    await advance(14000);
+    await advance(2000);await nextCycle();
     expect(fx.calls).toHaveLength(2);
     expect(await health.requestCodexSpeedTest("one")).toBeNull();
     expect(await health.requestCodexSpeedTest("one")).toBeNull();
@@ -133,10 +160,10 @@ describe("persistent account admission", () => {
     expect((await health.ultrafastStatus()).rows).toHaveLength(1);
     fx.probes.push(fast,fast);
     await advance(2000);expect(await rank()).toBe(1);
-    await advance(12000);expect(await rank()).toBe(0);
+    await nextCycle();expect(await rank()).toBe(0);
     await health.recordLiveDelivery(fx.accounts[0],"gpt-6.2-astra",slow);
     expect(await rank()).toBe(1);
-    fx.probes.push(slow,slow);await advance(14000);
+    fx.probes.push(slow,slow);await nextCycle();await nextCycle();
     const suspended=(await health.ultrafastStatus()).rows[0];
     expect(suspended).toMatchObject({status:"suspended",connectionActive:true});
     expect(suspended.autoOff).toBeFalsy();
@@ -144,10 +171,10 @@ describe("persistent account admission", () => {
     expect((await connections.getProviderConnectionById("one")).isActive).toBe(true);
     expect((await connections.getProviderConnectionById("one")).studioUltrafastAutoOff).toBeUndefined();
     expect(suspended.liveByModel["gpt-6.2-astra"].tps).toBe(50);
-    fx.probes.push(fast,fast);await advance(SPEED_TIMING.recovery+12000);
+    fx.probes.push(fast,fast);await nextCycle();await nextCycle();
     expect(await rank()).toBe(0);
     expect(fx.calls).toEqual(Array(6).fill("one"));
-    expect(fx.events.filter(e=>e.source==="probe").every(e=>e.model==="gpt-6.2-sol" && e.requestedEffort==="low")).toBe(true);
+    expect(fx.events.filter(e=>e.source==="probe" && e.state!=="astra-probe").every(e=>e.model==="gpt-6.2-sol" && e.requestedEffort==="low")).toBe(true);
     expect(fx.events.some(e=>e.routingSwitch || e.state==="ultrafast-routing-off")).toBe(false);
   });
   it("preserves speed qualification and the provider switch across quota holds and serializes near-limit admissions",async()=>{
@@ -158,7 +185,7 @@ describe("persistent account admission", () => {
     reserve.claimNearQuota(c,view);expect((await decision()).admissionAvailable).toBe(false);
     vi.setSystemTime(Date.now()+2000);await usage(2,40);expect((await decision()).admissionAvailable).toBe(true);
     await health.rankUltrafastAccounts("codex",fx.accounts);
-    fx.probes.push(fast,fast);await advance(14000);
+    fx.probes.push(fast,fast);await advance(2000);await nextCycle();
     await usage(1,40);view=await decision();expect(view).toMatchObject({held:true,routable:false,pingAllowed:true});
     expect((await health.ultrafastStatus()).rows[0]).toMatchObject({speedEligible:true,eligible:false,connectionActive:true});
     await usage(0,40);expect((await decision()).pingAllowed).toBe(false);
@@ -174,7 +201,7 @@ describe("persistent account admission", () => {
     expect((await connections.getProviderConnectionById("one")).isActive).toBe(false);
     await connections.updateProviderConnection("one",{isActive:true});
     await health.rankUltrafastAccounts("codex",fx.accounts);fx.probes.push(fast,fast);
-    await advance(14000);
+    await advance(2000);await nextCycle();
     expect((await health.rankUltrafastAccounts("codex",fx.accounts)).get("one")).toBe(0);
     fx.accounts[0].providerSpecificData.workspaceId="ws2";
     expect((await health.rankUltrafastAccounts("codex",fx.accounts)).get("one")).toBe(1);
@@ -202,8 +229,8 @@ describe("persistent account admission", () => {
     const active=(await health.ultrafastStatus()).rows[0].activeRequests;
     expect(active).toHaveLength(2);expect(active[0]).toMatchObject({sessionId:"session-one",delivery:{tps:240}});
     event("r1","completed");await advance(65000);expect(fx.calls).toEqual([]);
-    event("r2","cancelled");await advance(SPEED_TIMING.quiet-1);expect(fx.calls).toEqual([]);
-    fx.probes.push(fast,fast);await advance(14000);
+    event("r2","cancelled");await advance(SPEED_TIMING.quiet-2000);expect(fx.calls).toEqual([]);
+    fx.probes.push(fast,fast);await advance(4000);expect(fx.calls).toHaveLength(1);await nextCycle();
     expect((await health.ultrafastStatus()).rows[0]).toMatchObject({speedEligible:true,eligible:false});
     await reserve.saveReserve(fx.accounts[0],{session:{remaining:80},weekly:{remaining:90}},"usage");
     expect((await health.ultrafastStatus()).rows[0].eligible).toBe(true);
@@ -217,6 +244,7 @@ describe("persistent account admission", () => {
     const probeOther=claimIdleSpeedProbe("different");
     observeSpeedTraffic({provider:"codex",connectionId:"one",model:"gpt-6.2-sol",requestId:"r1",state:"started"});
     await globalThis[singleton].current;
+    await Promise.all(globalThis[singleton].workers.values());
     expect((await health.ultrafastStatus()).rows[0]).toMatchObject({slowStreak:0,probing:false,status:"untested"});
     expect(fx.events.some(e=>e.state==="ultrafast-probe-deferred")).toBe(true);
     expect(probeOther.signal.aborted).toBe(false);releaseIdleSpeedProbe("different",probeOther);

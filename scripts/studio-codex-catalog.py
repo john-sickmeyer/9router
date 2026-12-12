@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Write two Codex model families with three speed choices from the official CLI catalog.
+"""Write the model-specific Studio speed choices from the official CLI catalog.
 
-Usage: studio-codex-catalog.py 0.169.0 /absolute/path/models.json
+Usage: studio-codex-catalog.py 0.177.3 /absolute/path/models.json
 Run again when upgrading the Studio's Codex CLI. Existing output is replaced
-only after both complete model entries have been found and validated.
+only after all required model entries have been found and validated.
 """
 import copy
 import json
@@ -28,6 +28,7 @@ def build_catalog(catalog, config):
     if not speed_match:
         raise ValueError("Studio picker speeds are missing")
     speeds = json.loads(speed_match[1])
+    overrides = json.loads(re.search(r'STUDIO_CODEX_SPEED_OVERRIDES = (\{[^;]+\});', config)[1])
     available = {model["slug"]: model for model in catalog["models"]}
     if not models:
         raise ValueError("Studio Codex models are missing")
@@ -39,11 +40,15 @@ def build_catalog(catalog, config):
         original = available[source_slug]
         if not original.get("supported_reasoning_levels"):
             raise ValueError("Codex model metadata is incomplete")
-        for speed in speeds:
+        if slug == "gpt-6.3-astra" and "persistent" not in {e["effort"] for e in original["supported_reasoning_levels"]}:
+            raise ValueError("Astra requires a Codex release with native Persistent support")
+        for speed in overrides.get(slug, speeds):
             entry = copy.deepcopy(original)
             entry["slug"] = f"{slug}@{speed}"
             entry["display_name"] = name if speed == "standard" else f"{name} {speed.capitalize()}"
             entry["description"] = f"{speed.capitalize()} speed via 9Router: OpenAI API first, then Codex OAuth. Choose Thinking separately."
+            if slug == "gpt-6.3-astra":
+                entry["description"] = f"{speed.capitalize()} speed via 9Router. Choose Light through Max or Persistent."
             entry["priority"] = len(selected) + 1
             # The alias selects speed. Do not expose a second, conflicting speed
             # control or let a catalog default override the router selection.
@@ -57,7 +62,7 @@ def build_catalog(catalog, config):
 def main():
     version, destination = sys.argv[1:]
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise SystemExit("Expected a stable Codex CLI version such as 0.169.0")
+        raise SystemExit("Expected a stable Codex CLI version such as 0.177.3")
     path = pathlib.Path(destination)
     if not path.is_absolute():
         raise SystemExit("Destination must be absolute")

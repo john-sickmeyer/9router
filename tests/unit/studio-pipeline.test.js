@@ -464,3 +464,24 @@ describe("Studio client-to-provider pipeline", () => {
     expect(fx.events.some(e => e.state === "completed" && e.speedVerified)).toBe(true);
   });
 });
+
+describe("Astra 6.3 Studio admission",()=>{
+  const send = (speed,effort) => handleChat(new Request("http://localhost/v1/responses",{
+    method:"POST",headers:{"content-type":"application/json","user-agent":"codex-cli/0.177.3"},
+    body:JSON.stringify({model:"cx/gpt-6.3-astra@"+speed,input:"fixture",stream:false,reasoning:{effort}})}));
+  it("blocks unsupported speed and never falls back to an unmeasured account",async()=>{
+    vi.stubEnv("STUDIO_CURATED_CATALOG","1");
+    const gate=vi.spyOn(speedHealth,"qualifiedAstraAccounts").mockResolvedValue([]);
+    try {
+      expect((await send("ultrafast","low")).status).toBe(400);
+      expect((await send("fast","low")).status).toBe(503);
+      expect(fx.sent).toEqual([]);
+      gate.mockImplementation(async (_p,cs)=>cs.filter(c=>c.id==="two"));
+      expect((await send("fast","disabled")).status).toBe(200);
+      expect(fx.sent[0]).toMatchObject({account:"two",body:{model:"gpt-6.3-astra",service_tier:"priority",reasoning:{effort:"disabled"}}});
+      expect((await send("standard","low")).status).toBe(200);
+      expect(fx.sent[1].body.service_tier).toBeUndefined();
+      expect(fx.sent[1].body.reasoning.effort).toBe("low");
+    } finally {gate.mockRestore();vi.unstubAllEnvs();}
+  });
+});

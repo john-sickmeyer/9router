@@ -1,5 +1,5 @@
 import { LOCAL_LLM_ROUTE, LOCAL_LLM_CONTEXT, LOCAL_LLM_CAPABILITIES, LOCAL_LLM_EFFORTS } from "../config/localLlm.js";
-import { STUDIO_VISIBLE_MODELS, STUDIO_CODEX_PICKER_SPEEDS, SPEEDS, SPEED_NAMES, CLAUDE_FAST_MODELS, getClaudeExtraUsageAccounts, claudeFastEnabled, isStudioCuratedCatalogEnabled } from "../config/studioControls.js";
+import { STUDIO_VISIBLE_MODELS, pickerSpeeds, ASTRA_MODEL, SPEEDS, SPEED_NAMES, CLAUDE_FAST_MODELS, getClaudeExtraUsageAccounts, claudeFastEnabled, isStudioCuratedCatalogEnabled } from "../config/studioControls.js";
 import { effortLevels } from "./studioControls.js";
 import { isOpenaiPoolEnabled, OPENAI_POOL_CONTEXT, OPENAI_POOL_PROVIDER } from "../config/openaiPlatform.js";
 import { MOONSHOT_K3_EFFORTS, MOONSHOT_K3_CONTEXT } from "../config/moonshot.js";
@@ -34,10 +34,11 @@ export function studioModelCatalog(models, { anthropic = false, claudeFast = fal
           effort: { supported: true, ...Object.fromEntries(MOONSHOT_K3_EFFORTS.map(level => [level, { supported: true }])) } } }];
     }
     if (provider === "codex") {
-      return STUDIO_CODEX_PICKER_SPEEDS.map(speed => {
+      return pickerSpeeds(base).map(speed => {
         const label = speed === "standard" ? name : `${name} ${SPEED_NAMES[SPEEDS[speed]]}`;
         return { ...entry, id: `${pooled ? base : id}@${speed}`, name: label, display_name: label,
-          studio_controls: { speed, effort: null, base_model: pooled ? base : id },
+          studio_controls: { speed, effort: null, base_model: pooled ? base : id,
+            ...(base === ASTRA_MODEL ? { persistent: true } : {}) },
           ...(pooled ? { context_length: OPENAI_POOL_CONTEXT, owned_by: OPENAI_POOL_PROVIDER } : {}) };
       });
     }

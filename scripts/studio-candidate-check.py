@@ -54,6 +54,8 @@ def validate(build, revision, log_path):
                 code, content = call('/api/studio/ultrafast', admin=True)
                 initial_speed = json.loads(content)
                 checks['ultrafast_enforcement_default'] = code == 200 and initial_speed.get('mode') == 'enforce' and initial_speed.get('rows') == [] and initial_speed.get('ping') == {'model':'gpt-6.2-sol','effort':'low','tier':'ultrafast'}
+                checks['astra_cycle'] = initial_speed.get('intervalMs') == 1800000 and initial_speed.get('astraPings') == {
+                    k: dict(model='gpt-6.3-astra',effort='low',tier=v) for k,v in [('standard','default'),('fast','priority')]}
                 checks['ultrafast_mode_switch'] = all(json.loads(call('/api/studio/ultrafast',admin=True,payload={'action':'mode','mode':m})[1])['mode'] == m for m in ('observe','enforce'))
                 checks['protected_openai_availability'] = call('/api/studio/openai-pool')[0] == 401
                 preference = {'action': 'set-fallback-only', 'connectionId': 'fixture', 'enabled': True}

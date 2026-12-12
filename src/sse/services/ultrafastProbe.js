@@ -19,11 +19,11 @@ export async function enrollUltrafastAccounts(provider) {
     requestControls:{ provider, model, tier, effort } });
 }
 
-export async function runUltrafastProbe(row, requestId, yieldToTraffic) {
+export async function runUltrafastProbe(row, requestId, yieldToTraffic, spec = ULTRAFAST_PING, start = randomInt(100,600)) {
   const { provider, connectionId } = row;
-  const { model, tier, effort } = ULTRAFAST_PING;
+  const { model, tier, effort } = spec;
   const requestControls = { provider, model, tier, effort };
-  if (provider === "openai") await refreshOpenaiControlCapabilities({ connectionId, monitorOwner: row.owner });
+  if (provider === "openai" && spec === ULTRAFAST_PING) await refreshOpenaiControlCapabilities({ connectionId, monitorOwner: row.owner });
   const exact = await getProviderCredentials(provider, null, model, { requestControls,
     ultrafastProbeConnectionId:connectionId, ultrafastProbeOwner:row.owner });
   if (exact?.quotaReserveUnavailable) return insufficient("quota-unavailable-for-ping", 5 * 60_000);
@@ -31,7 +31,6 @@ export async function runUltrafastProbe(row, requestId, yieldToTraffic) {
     return insufficient("account-ineligible", 5 * 60_000);
   }
   const credentials = await checkAndRefreshToken(provider, exact);
-  const start = randomInt(100, 600);
   const length = 384;
   const expectedText = Array.from({ length }, (_,i) => String(start+i)).join(" ");
   const question = `Output every integer from ${start} through ${start+length-1} inclusive, in order, separated by a single space. Return only the numbers. Do not use tools.`;

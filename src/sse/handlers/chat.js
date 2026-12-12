@@ -383,6 +383,9 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       // This routing stage had no candidate; the shared route moves to its next stage.
       if (poolOutcome) { poolOutcome.canFallback = true; poolOutcome.empty = excludeConnectionIds.size === 0; poolOutcome.reason = credentials.stageReason; }
       if (excludeConnectionIds.size) return errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable", lastHeaders);
+      if (credentials.stageReason === "astra-fast-not-qualified") {
+        return errorResponse(503, "No eligible GPT-6.3 Astra Fast account has a fresh qualifying speed test. Choose Standard or retry later.", {"Retry-After":"60"});
+      }
       return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, `No ${provider} account in this routing stage for ${model}.`);
     }
     if (credentials?.noEligibleControls) {

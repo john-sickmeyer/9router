@@ -92,7 +92,7 @@ describe("OpenAI-first real request pipeline", () => {
       tokens: { prompt_tokens: 12000, cached_tokens: 4000, cache_creation_input_tokens: 7000,
         cache_creation_12h_tokens: 4000, completion_tokens: 1200, reasoning_tokens: 777 } });
   });
-  it.each(OPENAI_POOL_MODELS.flatMap(model => ["standard", "fast", "ultrafast"].map(speed => ({ model, speed }))))
+  it.each(OPENAI_POOL_MODELS.flatMap(model => (model === "gpt-6.3-astra" ? ["standard","fast"] : ["standard", "fast", "ultrafast"]).map(speed => ({ model, speed }))))
   ("uses API Responses for $model@$speed and preserves max", async ({ model, speed }) => {
     const response = await send({}, `${model}@${speed}`);
     expect(response.status).toBe(200);
@@ -310,9 +310,9 @@ describe("OpenAI stream envelopes", () => {
     expect(classifyOpenaiFailure(429, "slow_down", "insufficient_quota")).toBe("capacity");
     expect(classifyOpenaiFailure(429, null, "insufficient_quota")).toBe("billing");
   });
-  it("publishes all twelve picker aliases with compatible context", () => {
+  it("publishes all fourteen picker aliases with compatible context", () => {
     const catalog = studioModelCatalog(OPENAI_POOL_MODELS.map(id => ({ id: `openai/${id}`, context_length: 1050000 })));
-    expect(catalog).toHaveLength(12);
+    expect(catalog).toHaveLength(14);
     expect(catalog.every(m => !m.id.includes("/") && m.context_length === 272000)).toBe(true);
   });
 });

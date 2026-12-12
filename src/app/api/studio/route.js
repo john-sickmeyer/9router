@@ -7,7 +7,7 @@ import { claudeCreditDashboard } from "@/lib/db/repos/claudeCreditsRepo.js";
 import { claudeCreditRecoveryStatus } from "@/lib/studio/claudeCreditRecovery.js";
 import { openaiAccountAvailability } from "@/lib/studio/openaiAvailability.js";
 import { openaiRecoveryStatus } from "@/lib/studio/openaiRecovery.js";
-import { CODEX_EFFORTS, CLAUDE_EFFORTS, CLAUDE_FAST_MODELS, getClaudeExtraUsageAccounts, claudeFastEnabled, STUDIO_VISIBLE_MODELS, STUDIO_CODEX_PICKER_SPEEDS, isStudioCuratedCatalogEnabled, CAPABILITY_TTL_MS } from "open-sse/config/studioControls.js";
+import { CODEX_EFFORTS, CLAUDE_EFFORTS, CLAUDE_FAST_MODELS, getClaudeExtraUsageAccounts, claudeFastEnabled, STUDIO_VISIBLE_MODELS, STUDIO_CODEX_PICKER_SPEEDS, ASTRA_MODEL, pickerSpeeds, isStudioCuratedCatalogEnabled, CAPABILITY_TTL_MS } from "open-sse/config/studioControls.js";
 import { STUDIO_KIMI_MODELS } from "open-sse/config/moonshot.js";
 import { STUDIO_GEMINI_MODELS } from "open-sse/config/studioGemini.js";
 import { LITHOS_KIMI_ROUTE } from "open-sse/config/lithosai.js";
@@ -30,9 +30,9 @@ export async function GET() {
     if (!configured.has(provider)) continue;
     for (const [model, efforts] of Object.entries(models)) {
       if (isStudioCuratedCatalogEnabled() && !STUDIO_VISIBLE_MODELS.some(entry => entry.id === `${prefix}/${model}`)) continue;
-      const speeds = provider === "codex" ? [...STUDIO_CODEX_PICKER_SPEEDS] : ["standard"];
+      const speeds = provider === "codex" ? [...pickerSpeeds(model)] : ["standard"];
       if (provider === "claude" && fastEnabled && CLAUDE_FAST_MODELS.has(model)) speeds.push("fast");
-      choices.push({ id: `${prefix}/${model}`, speeds, efforts });
+      choices.push({ id: `${prefix}/${model}`, speeds, efforts, ...(provider === "codex" && model === ASTRA_MODEL ? { persistent: true } : {}) });
     }
   }
   return Response.json({
@@ -51,7 +51,7 @@ export async function GET() {
     kimiModels: connections.some(c => c.provider === "moonshot") ? STUDIO_KIMI_MODELS.map(m => m.id) : [],
     lithosModels: configured.has("lithosai") ? [LITHOS_KIMI_ROUTE] : [],
     poolChoices: isOpenaiPoolEnabled() ? OPENAI_POOL_MODELS.map(id => ({ id,
-      speeds: ["standard", "fast", "ultrafast"], efforts: OPENAI_CURRENT_EFFORTS })) : [],
+      speeds: pickerSpeeds(id), persistent: id === ASTRA_MODEL, efforts: OPENAI_CURRENT_EFFORTS })) : [],
     claudeCredits: { ...await claudeCreditDashboard(allConnections), recovery: claudeCreditRecoveryStatus() },
     openaiPool: {
       recovery: openaiRecoveryStatus(),

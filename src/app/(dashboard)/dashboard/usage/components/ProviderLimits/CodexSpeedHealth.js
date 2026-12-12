@@ -89,7 +89,14 @@ export default function CodexSpeedHealth({ connection, monitor, busy }) {
         : reserve?.routable ? " · above cutoff" : " · awaiting quota"}
         {reserve?.session && ` · 5h ${reserve.session.remaining}% left`}{reserve?.weekly && ` · weekly ${reserve.weekly.remaining}% left`}</span>
       <span>Last measurable live response <strong className="text-text-primary">{tps(row?.lastLive?.tps)}</strong>{row?.lastLive && ` · ${row.lastLive.model} · ${time(row.lastLive.at)}`}</span>
-      <span>Sol Light ping <strong className="text-text-primary">{tps(row?.lastProbe?.tps)}</strong>{row?.lastProbe && ` · ${time(row.lastProbe.at)}`}</span>
+      <span>6.2 Sol Light Ultrafast <strong className="text-text-primary">{tps(row?.lastProbe?.tps)}</strong>{row?.lastProbe && ` · ${time(row.lastProbe.at)}`}</span>
+      <span>6.3 Astra Light Standard <strong className="text-text-primary">{tps(row?.astra?.standard?.tps)}</strong> {row?.astra?.standard?.reason}</span>
+      <span>Fast <strong className="text-text-primary">{tps(row?.astra?.fast?.tps)}</strong> {row?.astra?.fast?.reason}</span>
+      <span title="Fast needs at least 25% more visible tokens per second in the same test cycle">
+        {row?.astra?.ratio != null && (row.astra.ratio.toFixed(2) + "× · ")}
+        {row?.astraFastQualified ? "Fast qualified" : row?.astra?.reason || (row?.astra ? "Expired" : "Awaiting test")}
+        {row?.astra && (" · " + time(row.astra.at) + (row.astra.tierConfirmed ? " · priority reported" : " · tier unconfirmed"))}
+      </span>
       {row?.lastProbe?.reason && <span>{row.lastProbe.reason}</span>}
       {row?.lastObservation?.reason && <span>Latest live response · {samplingReason[row.lastObservation.reason] || row.lastObservation.reason}</span>}
       {row && enabled && <span>{reserve?.held && !reserve.pingAllowed ? "Speed ping waits for quota" : row.probing ? "Ping running" :

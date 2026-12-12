@@ -13,7 +13,8 @@ import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravit
 import { codexQuotaLockUpdate, recoverCodexQuotaForSelection, hasOnlyCodexUsageLocks } from "./codexQuota.js";
 import { preferredIncludedFableConnection } from "open-sse/services/claudeRouting.js";
 import { prepareClaudePool, claudeQuotaLockUpdate, recoverClaudeQuotaForSelection } from "./claudeQuotaRecovery.js";
-import { monitorsUltrafast, rankUltrafastAccounts } from "@/lib/studio/ultrafastHealth.js";
+import { needsAstraQualification } from "open-sse/services/astraSpeed.js";
+import { monitorsUltrafast, rankUltrafastAccounts, qualifiedAstraAccounts } from "@/lib/studio/ultrafastHealth.js";
 import { speedOwner } from "open-sse/services/ultrafastPolicy.js";
 import { reserveEnabled, prepareQuotaReserve, readQuotaDecisions, claimNearQuota } from "@/lib/studio/codexQuotaReserve.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
@@ -242,6 +243,14 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
           retryAfterHuman:formatRetryAfter(retryAfter), lastErrorCode:503,
           lastError:held ? "Codex capacity is held for the 1% ping reserve." : "Awaiting fresh Codex quota readings." };
       }
+    }
+    // This gate precedes sticky sessions, preferred accounts and fallback.
+    // The internal probe is pinned to its one account and cannot rotate.
+    if (isStudioCuratedCatalogEnabled() && !options.ultrafastProbeConnectionId && !options.ultrafastEnrollOnly
+        && needsAstraQualification(options.requestControls) && availableConnections.length) {
+      try { availableConnections = await qualifiedAstraAccounts(providerId, availableConnections); }
+      catch { availableConnections = []; }
+      if (!availableConnections.length) return { stageEmpty:true, stageReason:"astra-fast-not-qualified" };
     }
     const speedRanked = !options.ultrafastProbeConnectionId && monitorsUltrafast(options.requestControls);
     // Without speed evidence every account belongs to the first speed stage.

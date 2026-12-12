@@ -41,7 +41,7 @@ function qualify(next, at) {
 function applyEvidence(next, sample, at) {
   if (sample.classification === "fast") {
     next.slowStreak = 0;
-    next.fastStreak = next.status === "qualified" && !speedQualified(next, at)
+    next.fastStreak = next.status === "qualified" && at > next.qualifiedUntil + SPEED_TIMING.refreshLead
       ? 1 : Math.min(2, next.fastStreak + 1);
     if (speedQualified(next, at) || next.fastStreak >= 2) {
       qualify(next, at);
@@ -77,7 +77,7 @@ export function applyLiveSpeed(row, model, delivery, now) {
   }
   if (at >= (row.lastEvidenceAt ?? 0) && delivery.classification === "slow" && row.status === "qualified") {
     Object.assign(next, { status: "checking", fastStreak: 0, slowStreak: 0, qualifiedUntil: 0,
-      nextProbe: at, generation: row.generation + 1 });
+      nextProbe: row.nextProbe, generation: row.generation + 1 });
   }
   return next;
 }

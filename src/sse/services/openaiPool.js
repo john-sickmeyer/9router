@@ -17,7 +17,9 @@ export async function routeOpenaiPool({ body, model, requested, providerThinking
   const effort = controls?.effort || null;
   const requestBody = { ...structuredClone(body), store: false, service_tier: tier };
   if (effort) requestBody.reasoning = { ...requestBody.reasoning, effort };
-  let apiCompatible = true;
+  // Persistent orchestration in the native client uses a Codex-specific
+  // disabled effort. Never translate it into a public API fixed effort.
+  let apiCompatible = !controls.persistent;
   try { normalizePublicResponses(requestBody); } catch { apiCompatible = false; }
   let last;
   const requestId = crypto.randomUUID();
